@@ -12,6 +12,11 @@ Game Boy and Game Boy Color emulator for the Q10's Android 4.3 runtime.
   Saves use the common `.sav` layout, clock included, so they can be swapped with other emulators.
 - Default keys: W A S D move, L = A, K = B, Enter = Start, Space = Select, hold T = fast forward, M = menu.
   Tapping the screen also opens the menu.
+- Change keys under Menu, Keys. Every button has a main key and can have a backup key; both work at any time.
+
+  ![Main and backup key for the A button](../docs/gbc-key.png)
+- The picture fills the screen and is drawn pixel for pixel at the phone's real 720 x 720, without smoothing. The menu
+  also offers the original shape, and a smaller size where every game pixel is equally large.
 - Original Game Boy games are shown in black and white. The menu also offers the green of the first Game Boy, and the
   colours a Game Boy Color would add.
 - If keys don't respond, create an empty file `GBC/keylog`, open a game and press them: each key event is then written to

@@ -7,11 +7,12 @@ Small Android apps that keep a BlackBerry Q10 useful, made for its square screen
 | [GBC Player](gbc) | Plays Game Boy and Game Boy Color games with the keyboard |
 | [LocalSend Receive](localsend) | Receives files and text from [LocalSend](https://localsend.org) on the same Wi-Fi |
 
-| | |
-| --- | --- |
-| ![µCity](docs/gbc-ucity.png) | ![Libbet and the Magic Floor](docs/gbc-libbet.png) |
+| Playing | Choosing keys | Receiving files |
+| --- | --- | --- |
+| ![µCity in GBC Player](docs/gbc-ucity.png) | ![Key settings in GBC Player](docs/gbc-keys.png) | ![LocalSend Receive asking before a transfer](docs/localsend-question.png) |
 
-*GBC Player's output for two free games, µCity and Libbet and the Magic Floor, rendered on a computer.*
+*The settings and question screens were drawn by the apps on a Q10. The game picture (µCity, a free game) was made on a
+computer at the size the phone uses.*
 
 ## Install
 
@@ -25,7 +26,6 @@ On a Mac with `brew install openjdk@17 zig`: run `./get-tools.sh` once, then `gb
 
 ## Status
 
-Early. The game buttons did not work in GBC Player 1.1 on the phone. Version 1.2 has a fix that is not yet confirmed on the
-real keyboard.
+Early, but working on a real Q10: the keyboard, full-speed games and receiving files.
 
 Not connected to BlackBerry, Nintendo or the LocalSend project. Only play games you have the right to use.

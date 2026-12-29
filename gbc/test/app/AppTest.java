@@ -89,7 +89,7 @@ public class AppTest {
         search.setText("nothing like this"); search.onEditorAction(0);
         assertNull(Shadow.<ShadowActivity>extract(a).getNextStartedActivity());
     }
-    private static int held(GameActivity a) throws Exception { Pad p = field(emu(a), "pad"); return (Integer) field(p, "held"); }
+private static int held(GameActivity a) throws Exception { Pad p = field(emu(a), "pad"); return (Integer) field(p, "held"); }
     @Test public void keysReachTheGameAndAreReleased() throws Exception {
         GameActivity a = play(Roms.BUILTIN).get();
         ready(a);
@@ -160,17 +160,41 @@ public class AppTest {
         GameActivity a = play(Roms.BUILTIN).get();
         ready(a);
         key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); pick(6);
-        int[] codes = { KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_X, KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_P,
-            KeyEvent.KEYCODE_O, KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER };
-        press(codes[0]);
-        press(codes[0]);                        // already used: must stay on the same question
-        assertTrue(ShadowToast.getTextOfLatestToast().contains("already used for Up"));
-        for (int i = 1; i < codes.length; i++) press(codes[i]);
-        Keys k = new Keys(prefs());
-        for (int i = 0; i < codes.length; i++) assertEquals(i, k.action(codes[i]));
-        assertEquals(-1, k.action(KeyEvent.KEYCODE_W));
+        pick(0); pick(0); press(KeyEvent.KEYCODE_E);          // Up, main key
+        pick(4); pick(1); press(KeyEvent.KEYCODE_P);          // A, backup key
+        assertEquals("A is now L or P", ShadowToast.getTextOfLatestToast());
+        dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick();
         await("unpaused", () -> !(Boolean) field(emu(a), "paused"));
-        k.reset(); assertEquals(0, k.action(KeyEvent.KEYCODE_W));
+        Keys k = new Keys(prefs());                           // as after a restart
+        assertEquals(0, k.action(KeyEvent.KEYCODE_E)); assertEquals(-1, k.action(KeyEvent.KEYCODE_W));
+        assertEquals(4, k.action(KeyEvent.KEYCODE_L)); assertEquals(4, k.action(KeyEvent.KEYCODE_P));
+        key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_L); key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_P); key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_L);
+        assertEquals("still held with the backup key", Core.A, held(a));
+        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_P); assertEquals(0, held(a));
+        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); pick(6); pick(4); pick(2);   // remove the backup
+        assertEquals(-1, new Keys(prefs()).action(KeyEvent.KEYCODE_P));
+        dialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick(); dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick(); ShadowLooper.idleMainLooper();
+        assertEquals(0, new Keys(prefs()).action(KeyEvent.KEYCODE_W));
+    }
+    @Test public void noActionEverLosesItsOnlyKey() {
+        Keys k = new Keys(prefs()); k.reset();
+        k.set(Keys.MAIN, 0, KeyEvent.KEYCODE_S);              // Up takes Down's key: they trade
+        assertEquals(1, k.action(KeyEvent.KEYCODE_W)); assertEquals(0, k.action(KeyEvent.KEYCODE_S));
+        assertTrue(k.set(Keys.BACKUP, 0, KeyEvent.KEYCODE_W).contains("only key for Down"));
+        assertTrue(k.set(Keys.BACKUP, 0, KeyEvent.KEYCODE_S).contains("only key for Up"));
+        Random r = new Random(1); int[] some = { 29, 30, 31, 32, 47, 51, 40, 39, 62, 66, 48, 41, 0x100000 + 39 };
+        for (int n = 0; n < 20000; n++) {
+            k.set(r.nextInt(2), r.nextInt(Keys.COUNT), some[r.nextInt(some.length)]);
+            if (n % 7 == 0) k.clearBackup(r.nextInt(Keys.COUNT));
+            Set<Integer> seen = new HashSet<>();
+            for (int i = 0; i < Keys.COUNT; i++) for (int s = 0; s < 2; s++) { int c = k.get(s, i); assertTrue(c != Keys.NONE ? seen.add(c) : s == Keys.BACKUP); }
+        }
+    }
+    /** Exactly what the phone sent: no key code, only the character as scan code. */
+    @Test public void phoneKeys() {
+        int[][] want = { { 119, KeyEvent.KEYCODE_W }, { 108, KeyEvent.KEYCODE_L }, { 32, KeyEvent.KEYCODE_SPACE }, { 39, 0x100000 + 39 }, { 61673, 0x100000 + 61673 } };
+        for (int[] w : want) assertEquals(w[1], Keys.code(new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_UNKNOWN, 0, 0, 1, w[0])));
+        assertEquals("Alt", Keys.label(0x100000 + 61673)); assertEquals("'", Keys.label(0x100000 + 39));
     }
     private static void press(int code) {
         AlertDialog d = dialog();
@@ -219,10 +243,10 @@ public class AppTest {
         ready(play(Roms.BUILTIN).get());
     }
     @Test public void pictureFitsTheScreen() {
-        assertEquals(new Rect(40, 36, 680, 612), ScreenView.place(720, 648, ScreenView.SHARP)); // 4x on the Q10
+        assertEquals(new Rect(40, 36, 680, 612), ScreenView.place(720, 648, ScreenView.EVEN)); // 4x on the Q10
         assertEquals(new Rect(0, 36, 720, 684), ScreenView.place(720, 720, ScreenView.SHAPE));
         assertEquals(new Rect(0, 0, 720, 720), ScreenView.place(720, 720, ScreenView.FILL));
-        Rect small = ScreenView.place(100, 100, ScreenView.SHARP); assertTrue(small.left >= 0 && small.top >= 0 && small.width() == 100);
+        Rect small = ScreenView.place(100, 100, ScreenView.EVEN); assertTrue(small.left >= 0 && small.top >= 0 && small.width() == 100);
     }
     @Test public void firstRunShowsControlsOnce() throws Exception {
         prefs().edit().clear().commit();
