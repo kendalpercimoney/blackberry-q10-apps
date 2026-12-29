@@ -15,6 +15,7 @@ public class GameActivity extends Activity implements Emulator.Listener, ScreenV
     private static final String[] PALETTES = { "Black and white", "Game Boy green", "Game Boy Color" };
     private static final int[] PALETTE_IDS = { 33, 32, 35 }; // engine's numbers
     private static final String[] PICTURES = { "Fill screen", "Original shape", "Even pixels, smaller" }; // ScreenView's modes
+    private static final String[] SOUNDS = { "On, less delay", "On, Android's way", "Off" };
 
     private SharedPreferences prefs;
     private Keys keys;
@@ -106,6 +107,7 @@ public class GameActivity extends Activity implements Emulator.Listener, ScreenV
     @Override protected void onResume() {
         super.onResume();
         if (rom == null) return;
+        Sound.wanted = !prefs.getBoolean("androidSound", false);
         emu = new Emulator(this, rom, PALETTE_IDS[palette()], prefs.getBoolean("muted", false), this);
         emu.setPaused(page != null);
         emu.start();
@@ -159,7 +161,9 @@ public class GameActivity extends Activity implements Emulator.Listener, ScreenV
                 if (emu.slot(option + 1).exists()) { emu.loadSlot(option + 1); close(); } else onMessage("That slot is empty");
                 break;
             case PICTURE: prefs.edit().putInt("picture", option).apply(); screen.setMode(option); break;
-            case SOUND: prefs.edit().putBoolean("muted", option == 1).apply(); emu.setMuted(option == 1); break;
+            case SOUND: // fast, safe or off
+                if (option < 2) { prefs.edit().putBoolean("androidSound", option == 1).apply(); Sound.wanted = option == 0; }
+                prefs.edit().putBoolean("muted", option == 2).apply(); emu.setMuted(option == 2); break;
             case COLOURS: prefs.edit().putInt("colours", option).apply(); emu.setPalette(PALETTE_IDS[option]); break;
             case KEYS: keyList(0); break;
             case RESTART: ask("Restart game?", "Progress since your last in-game save will be lost.", "Restart", new Runnable() { public void run() { emu.restart(); close(); } }, toMenu); break;
@@ -185,7 +189,7 @@ public class GameActivity extends Activity implements Emulator.Listener, ScreenV
         return new Page(Roms.title(rom), true, picks).gap(10)
             .buttons(SAVE, "Save", slots, LOAD, "Load", slots).gap(8)
             .choice(PICTURE, "Picture", PICTURES, picture())
-            .choice(SOUND, "Sound", new String[] { "On", "Off" }, prefs.getBoolean("muted", false) ? 1 : 0)
+            .choice(SOUND, "Sound", SOUNDS, prefs.getBoolean("muted", false) ? 2 : prefs.getBoolean("androidSound", false) ? 1 : 0)
             .choice(COLOURS, "Old game colours", PALETTES, palette())
             .row(KEYS, "Keys", "" + Pixels.NEXT).gap(8)
             .buttons(RESTART, "Restart", null, QUIT, "Quit game", null);

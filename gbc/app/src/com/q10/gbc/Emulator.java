@@ -9,7 +9,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.zip.CRC32;
 
-/** Runs one game on its own thread. Sound output sets the pace. */
+/** Runs one game on its own thread, in step with its sound. */
 final class Emulator extends Thread {
     /** Called on the game thread. */
     interface Listener { void onFrame(); void onMessage(String s); void onFailed(String s); }
@@ -35,7 +35,7 @@ final class Emulator extends Thread {
     // Only the game thread uses these.
     private int palette;
     private String sav;
-    private AudioTrack audio;
+    private Sound audio;
     private boolean persisted, warned;
 
     Emulator(Context c, String rom, int palette, boolean muted, Listener l) {
@@ -74,7 +74,7 @@ final class Emulator extends Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
             try {
                 if (!open()) return;
-                openAudio();
+                audio = new Sound(rate);
                 ready = true;
                 loop();
                 persist();
@@ -83,7 +83,7 @@ final class Emulator extends Thread {
                 out.onFailed("Couldn't open this game: " + t.getMessage());
             } finally {
                 ready = false;
-                if (audio != null) audio.release();
+                if (audio != null) audio.pause();
             }
         }
     }
@@ -126,24 +126,13 @@ final class Emulator extends Thread {
         if (Core.saveState(stateBase + ".auto", Core.now()) != 0) Log.w(TAG, "could not save the resume point");
         persisted = true;
     }
-    private void openAudio() {
-        try {
-            int min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
-            int want = Math.max(min, rate / 60 * 4 * 4); // about four frames
-            AudioTrack a = new AudioTrack(AudioManager.STREAM_MUSIC, rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT, want, AudioTrack.MODE_STREAM);
-            if (a.getState() != AudioTrack.STATE_INITIALIZED) { a.release(); return; }
-            Log.i(TAG, "audio rate=" + rate + " min=" + min + " buffer=" + want);
-            a.play();
-            audio = a;
-        } catch (Exception e) { Log.w(TAG, "no sound", e); } // the timer sets the pace instead
-    }
     private void runJobs() { for (Runnable r; (r = jobs.poll()) != null;) { r.run(); persisted = false; } }
 
     /** Waits while paused. Returns false when it is time to stop. */
     private boolean waitWhilePaused() throws InterruptedException {
         synchronized (lock) { if (quit) return false; if (!paused) return true; }
         persist(); // the phone may stop the app at any moment now
-        if (audio != null) audio.pause();
+        audio.pause();
         long since = SystemClock.elapsedRealtime();
         while (true) {
             synchronized (lock) {
@@ -154,20 +143,19 @@ final class Emulator extends Thread {
             runJobs();
         }
         Core.advanceClock((int) ((SystemClock.elapsedRealtime() - since) / 1000));
-        if (audio != null) audio.play();
         return true;
     }
     private boolean mustPause() { synchronized (lock) { return paused || quit; } }
 
     private void loop() throws InterruptedException {
         short[] sound = new short[8192];
-        long next = System.nanoTime(), reportStart = next, work = 0;
+        long next = System.nanoTime(), reportStart = next, work = 0, last = next, longest = 0;
         int count = 0, reported = 0, unsavedFor = 0;
         while (true) {
             runJobs();
             if (mustPause()) {
                 if (!waitWhilePaused()) return;
-                next = reportStart = System.nanoTime(); reported = 0; work = 0;
+                next = reportStart = last = System.nanoTime(); reported = 0; work = longest = 0;
             }
             persisted = false;
             boolean ff = fast, draw = !ff || count % FAST_FACTOR == 0;
@@ -178,9 +166,11 @@ final class Emulator extends Thread {
             work += System.nanoTime() - start;
 
             if (muted) Arrays.fill(sound, 0, n, (short) 0);
-            boolean paced = !ff && audio != null && n > 0 && audio.write(sound, 0, n) > 0;
+            if (ff) audio.pause(); // too fast to listen to
+            boolean paced = !ff && audio.play(sound, n);
             long now = System.nanoTime();
-            next += ff ? FRAME_NS / FAST_FACTOR : FRAME_NS;
+            longest = Math.max(longest, now - last); last = now;
+            next += ff ? FRAME_NS / FAST_FACTOR : audio.pace(FRAME_NS);
             if (paced || now - next > 100000000L) next = now; // sound kept time, or we fell far behind
             else if (next > now) sleep((next - now) / 1000000, (int) ((next - now) % 1000000));
 
@@ -189,8 +179,8 @@ final class Emulator extends Thread {
 
             if (++reported == REPORT_FRAMES) {
                 now = System.nanoTime();
-                Log.i(TAG, String.format(Locale.US, "speed %.1f fps, %.2f ms work per frame", reported * 1e9 / (now - reportStart), work / 1e6 / reported));
-                reported = 0; reportStart = now; work = 0;
+                Log.i(TAG, String.format(Locale.US, "speed %.1f fps, %.2f ms work per frame, longest gap %d ms, %s", reported * 1e9 / (now - reportStart), work / 1e6 / reported, longest / 1000000, audio.describe()));
+                reported = 0; reportStart = now; work = longest = 0;
             }
         }
     }

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.*;
 import android.view.*;
 import java.nio.ByteBuffer;
+import java.util.concurrent.locks.*;
 
 /**
  * Shows the game with small buttons under it, or a page of the app. Drawn on its own thread so it never holds up the
@@ -12,8 +13,9 @@ import java.nio.ByteBuffer;
 final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
     interface Listener { void onTap(); void onStrip(int held, int pressed); }
 
-    /** Latest picture; guarded by itself. */
+    /** Latest picture; guarded by pictureLock. */
     private final ByteBuffer picture = ByteBuffer.allocateDirect(Core.FRAME_BYTES);
+    private final Lock pictureLock = new ReentrantLock();
     private volatile Painter painter;
     static final int FILL = 0, SHAPE = 1, EVEN = 2;
     private volatile int mode;
@@ -116,10 +118,14 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
         if (bits != held) { int fresh = bits & ~held; held = bits; refresh(); listener.onStrip(bits, fresh); }
         return true;
     }
-    /** Takes the engine's picture if it changed. Called from the game thread. */
+    /**
+     * Takes the engine's picture if it changed. Called from the game thread, which must never wait for the painter: on a
+     * busy phone that made the sound run dry. If the painter is using the picture, the next frame brings a newer one.
+     */
     void update() {
         boolean changed;
-        synchronized (picture) { changed = Core.copyFrame(picture); }
+        if (!pictureLock.tryLock()) return;
+        try { changed = Core.copyFrame(picture); } finally { pictureLock.unlock(); }
         if (changed) redraw();
     }
     private void redraw() { Painter p = painter; if (p != null) p.wake(); }
@@ -161,7 +167,8 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
         }
         @Override public void run() {
             while (await()) {
-                synchronized (picture) { picture.rewind(); bitmap.copyPixelsFromBuffer(picture); }
+                pictureLock.lock();
+                try { picture.rewind(); bitmap.copyPixelsFromBuffer(picture); } finally { pictureLock.unlock(); }
                 synchronized (ui) {
                     if (uiChanged && drawn != null) {
                         if (overlay == null || overlay.getHeight() != drawn.height) overlay = Bitmap.createBitmap(drawn.width, drawn.height, Bitmap.Config.RGB_565);

@@ -86,6 +86,31 @@ public class AppTest {
         File f = new File("build/test/pages/" + name + ".png"); f.getParentFile().mkdirs(); javax.imageio.ImageIO.write(b, "png", f);
     }
 
+    private static int sound(String m) throws Exception { java.lang.reflect.Method f = Sound.class.getDeclaredMethod(m); f.setAccessible(true); return (Integer) f.invoke(null); }
+    private static void rate(int r) throws Exception { java.lang.reflect.Field f = Emulator.class.getDeclaredField("rate"); f.setAccessible(true); f.set(null, r); }
+    private static Boolean directOn(GameActivity a) throws Exception { return field(field(emu(a), "audio"), "on"); }
+    @Test public void playsStraightToTheDriver() throws Exception {
+        rate(48000);
+        ActivityController<GameActivity> c = play(Roms.BUILTIN); final GameActivity a = c.get(); ready(a);
+        await("driver open", () -> directOn(a));
+        int before = sound("queued"); Thread.sleep(500); int made = sound("queued") - before; // the stand-in never plays any
+        assertTrue("about real time: " + made, made > 18000 && made < 30000);
+        emu(a).setFast(true); await("quiet in fast forward", () -> !directOn(a));
+        emu(a).setFast(false); await("back after it", () -> directOn(a));
+        Object audio = field(emu(a), "audio");
+        c.pause(); assertEquals("let go on leaving", false, field(audio, "on"));
+        c.resume(); ready(a); await("back on return", () -> directOn(a));
+        Sound.wanted = false; await("the player's choice", () -> !directOn(a) && field(field(emu(a), "audio"), "track") != null);
+        Sound.wanted = true; await("and back", () -> directOn(a) && field(field(emu(a), "audio"), "track") == null);
+    }
+    @Test public void fallsBackToAndroidsSound() throws Exception {
+        rate(48000); Sound.direct = false;
+        try {
+            final GameActivity a = play(Roms.BUILTIN).get(); ready(a);
+            await("Android's route", () -> field(field(emu(a), "audio"), "track") != null);
+            assertFalse(directOn(a));
+        } finally { Sound.direct = true; }
+    }
     @Test public void findsGamesIncludingZips() throws Exception {
         write(new File(home, "roms/One.gb"), LIBBET);
         write(new File(home, "roms/deep/Two.GBC"), UCITY);
@@ -189,6 +214,7 @@ public class AppTest {
         tap(a, "Picture"); assertEquals("only opens the list", 0, prefs().getInt("picture", 0)); shot(a, "menu-picture");
         tapAt(a, 5, 235); assertFalse("a tap outside closes it", page(a).listOpen()); assertEquals(0, prefs().getInt("picture", 0)); assertNotNull(page(a));
         tap(a, "Picture"); tap(a, "Original shape"); assertEquals(1, prefs().getInt("picture", 0));
+        tap(a, "Sound"); tap(a, "Android"); assertFalse(Sound.wanted); shot(a, "menu-sound"); tap(a, "Sound"); tap(a, "less delay"); assertTrue(Sound.wanted); assertFalse(prefs().getBoolean("androidSound", true));
         tap(a, "Sound"); tap(a, "Off"); assertTrue(prefs().getBoolean("muted", false)); assertTrue((Boolean) field(emu(a), "muted"));
         tap(a, "Old game colours"); shot(a, "menu-colours"); tap(a, "Game Boy green"); assertEquals(1, prefs().getInt("colours", 0));
         shot(a, "menu-changed");

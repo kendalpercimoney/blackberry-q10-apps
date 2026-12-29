@@ -1,6 +1,7 @@
 /* Java bindings: com.q10.gbc.Core */
 #include <jni.h>
 #include "core.h"
+#include "sound.h"
 #include "../engine/hw.h"
 #define F(r, n) JNIEXPORT r JNICALL Java_com_q10_gbc_Core_##n
 
@@ -33,3 +34,17 @@ F(jboolean, unsaved)(JNIEnv *e, jclass c) { return core_unsaved() != 0; }
 F(void, advanceClock)(JNIEnv *e, jclass c, jint seconds) { core_advance_clock((uint32_t)seconds); }
 F(void, reset)(JNIEnv *e, jclass c) { core_reset(); }
 F(void, setPalette)(JNIEnv *e, jclass c, jint p) { gnuboy_set_palette(p); }
+
+/* com.q10.gbc.Sound */
+#define S(r, n) JNIEXPORT r JNICALL Java_com_q10_gbc_Sound_##n
+S(jint, open)(JNIEnv *e, jclass c) { return sound_open(); }
+S(jint, write)(JNIEnv *e, jclass c, jshortArray a, jint n) {
+    jshort *p = (*e)->GetShortArrayElements(e, a, 0);
+    if (!p) return -20;
+    int r = sound_write(p, n);
+    (*e)->ReleaseShortArrayElements(e, a, p, JNI_ABORT);
+    return r;
+}
+S(jint, queued)(JNIEnv *e, jclass c) { return sound_queued(); }
+S(jint, breaks)(JNIEnv *e, jclass c) { return sound_breaks(); }
+S(void, close)(JNIEnv *e, jclass c) { sound_close(); }

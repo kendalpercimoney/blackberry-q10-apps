@@ -11,9 +11,10 @@ H=/opt/homebrew/opt/zig/lib/zig/libc
 INC="-isystem $H/include/arm-linux-musl -isystem $H/include/generic-musl -isystem $H/musl/include"
 Z="zig cc -target arm-linux-musleabi -mcpu=cortex_a9"
 $Z -w -fno-builtin -nostdlib -shared -Wl,-soname,libc.so -o $O/stub/libc.so $O/stub/c.c
+echo 'void dlopen(void){} void dlsym(void){}' > $O/stub/dl.c; $Z -w -fno-builtin -nostdlib -shared -Wl,-soname,libdl.so -o $O/stub/libdl.so $O/stub/dl.c
 $Z -O2 -fPIC -fvisibility=hidden -fwrapv -fno-strict-aliasing -fno-stack-protector -fno-sanitize=all -w -DGB_QUIET -DIRAM_ATTR= $INC \
   -I$JAVA_HOME/include -I$JAVA_HOME/include/darwin -nostdlib -shared -Wl,-soname,libgbccore.so -Wl,--hash-style=both -Wl,-z,defs -Wl,-z,norelro -Wl,-z,max-page-size=4096 -s \
-  -o $O/lib/armeabi-v7a/libgbccore.so jni/core.c jni/jni.c engine/*.c $O/stub/libc.so -lcompiler_rt
+  -o $O/lib/armeabi-v7a/libgbccore.so jni/*.c engine/*.c $O/stub/libc.so $O/stub/libdl.so -lcompiler_rt
 tools/aapt2 compile --dir app/res -o $O/res.zip
 tools/aapt2 link -I $API --manifest app/AndroidManifest.xml -A app/assets --java $O/gen -o $O/base.apk $O/res.zip
 $J/javac -nowarn -Xlint:-options --release 8 -cp $API -d $O/cls $(find app/src $O/gen -name '*.java')

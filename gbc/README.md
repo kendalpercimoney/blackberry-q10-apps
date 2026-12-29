@@ -20,6 +20,8 @@ Game Boy and Game Boy Color emulator for the Q10's Android 4.3 runtime.
   buttons hide after 3 seconds, and the first touch anywhere brings them back without pressing one. With the picture on the whole screen, a tap opens the menu.
 - Everything is drawn at the phone's real 720 x 720 without smoothing. The menus use a grid of 240 pixels, each exactly
   three by three on the screen, and a font made for this app.
+- Sound goes straight to the phone's sound driver, about 120 ms behind the game instead of about 235 ms through Android.
+  If it crackles, choose Menu, Sound, "On, Android's way".
 - During a game the phone's bar with the back arrow is hidden. If the phone stops the app in the middle of a game, the
   bar can stay hidden in other Android apps. Opening GBC Player again brings it back.
 - Original Game Boy games are shown in black and white. The menu also offers the green of the first Game Boy, and the
@@ -34,7 +36,8 @@ Game Boy and Game Boy Color emulator for the Q10's Android 4.3 runtime.
 | `app/src` `LibraryActivity`, `Roms` | game list, finding and reading games |
 | `app/src` `GameActivity`, `Keys`, `Pad`, `ScreenView` | game screen and menu; key choices; held buttons; drawing |
 | `app/src` `Page`, `Pixels`, `Strip`, `PhoneBar` | menus and lists; pixel drawing and font; buttons under the game; the phone's bar |
-| `app/src` `Emulator` | the game's thread: speed, sound, saving |
+| `app/src` `Emulator` | the game's thread: speed, saving |
+| `app/src` `Sound`, `jni/sound.c` | sound: straight to the driver, or through Android if that fails or is chosen |
 | `jni/core.c`, `jni/jni.c` | saves, states and clock around the engine; Java bindings |
 | `engine/` | gnuboy. `engine/q10.patch` holds every change made here (marked "Q10" in the code) |
 

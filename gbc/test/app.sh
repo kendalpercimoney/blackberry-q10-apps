@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17; J=$JAVA_HOME/bin; O=build/apptest; R=tools/robolectric
 rm -rf $O; mkdir -p $O/cls $O/com/android/tools
-clang -O2 -DGB_QUIET -DIRAM_ATTR= -w -fwrapv -fno-strict-aliasing -I$JAVA_HOME/include -I$JAVA_HOME/include/darwin -dynamiclib -o $O/libgbccore.dylib jni/*.c engine/*.c
+clang -dynamiclib -w -o $O/asound.dylib test/fake_asound.c
+clang -O2 -DASOUND="\"$O/asound.dylib\"" -DGB_QUIET -DIRAM_ATTR= -w -fwrapv -fno-strict-aliasing -I$JAVA_HOME/include -I$JAVA_HOME/include/darwin -dynamiclib -o $O/libgbccore.dylib jni/*.c engine/*.c
 printf 'android_merged_manifest=%s\nandroid_merged_assets=%s\nandroid_resource_apk=%s\nandroid_custom_package=com.q10.gbc\n' "$PWD/app/AndroidManifest.xml" "$PWD/app/assets" "$PWD/build/base.apk" > $O/com/android/tools/test_config.properties
 CP="$(ls $R/*.jar | tr '\n' ':')"
 $J/javac -nowarn -Xlint:-options -d $O/cls -cp "tools/android-all-18.jar:$CP" $(find app/src build/gen test/app -name '*.java')
