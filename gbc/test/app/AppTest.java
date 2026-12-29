@@ -224,6 +224,19 @@ public class AppTest {
         tapAt(a, 10, 215); assertNotNull(page(a)); tap(a, "Picture"); tap(a, "Fill screen"); tapAt(a, 225, 14);
         tapAt(a, 120, 100); assertNotNull("full screen: a tap opens the menu", page(a));
     }
+    private static void pass(int ms) { ShadowLooper.idleMainLooper(ms, java.util.concurrent.TimeUnit.MILLISECONDS); }
+    @Test public void buttonsHideAndTheFirstTouchOnlyBringsThemBack() throws Exception {
+        prefs().edit().putInt("picture", 1).commit();
+        GameActivity a = play(Roms.BUILTIN).get(); ready(a); ScreenView s = screen(a);
+        s.showStrip(); pass(2900); assertTrue((Boolean) field(s, "strip")); pass(200); assertFalse((Boolean) field(s, "strip")); shot(a, "strip-hidden");
+        touch(s, MotionEvent.ACTION_DOWN, 180, 230); assertTrue((Boolean) field(s, "strip")); assertEquals("not pressed yet", 0, held(a)); touch(s, MotionEvent.ACTION_UP, 180, 230);
+        touch(s, MotionEvent.ACTION_DOWN, 180, 230); assertEquals(Core.START, held(a));
+        pass(5000); assertTrue("stays while held", (Boolean) field(s, "strip")); assertEquals(Core.START, held(a));
+        touch(s, MotionEvent.ACTION_UP, 180, 230); assertEquals(0, held(a)); pass(2900); assertTrue((Boolean) field(s, "strip")); pass(200); assertFalse((Boolean) field(s, "strip"));
+        tapAt(a, 10, 230); assertNull("MENU was hidden", page(a)); tapAt(a, 10, 230); assertNotNull(page(a));
+        pass(5000); page(a).back(); assertTrue("back after the menu", (Boolean) field(s, "strip")); pass(3100); assertFalse((Boolean) field(s, "strip"));
+        touch(s, MotionEvent.ACTION_DOWN, 100, 50); assertTrue("a touch on the game counts too", (Boolean) field(s, "strip")); touch(s, MotionEvent.ACTION_CANCEL, 100, 50);
+    }
     @Test public void menuTapWhileLeavingIsHarmless() throws Exception {
         ActivityController<GameActivity> c = play(Roms.BUILTIN);
         ready(c.get());

@@ -109,6 +109,7 @@ public class GameActivity extends Activity implements Emulator.Listener, ScreenV
         emu = new Emulator(this, rom, PALETTE_IDS[palette()], prefs.getBoolean("muted", false), this);
         emu.setPaused(page != null);
         emu.start();
+        screen.showStrip();
         PhoneBar.hide(this);
     }
     @Override protected void onPause() {

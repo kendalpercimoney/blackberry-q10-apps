@@ -16,8 +16,8 @@ Game Boy and Game Boy Color emulator for the Q10's Android 4.3 runtime.
 
   ![Main and backup keys](../docs/gbc-keys.png)
 - Picture sizes: the whole screen, the original shape, or a little smaller with every game pixel equally large. The last
-  two sit at the top with small buttons underneath: Menu, Save, Load, Select, Start and Fast (tap for on and off). With
-  the picture on the whole screen, a tap opens the menu.
+  two sit at the top with small buttons underneath: Menu, Save, Load, Select, Start and Fast (tap for on and off). The
+  buttons hide after 3 seconds, and the first touch anywhere brings them back without pressing one. With the picture on the whole screen, a tap opens the menu.
 - Everything is drawn at the phone's real 720 x 720 without smoothing. The menus use a grid of 240 pixels, each exactly
   three by three on the screen, and a font made for this app.
 - During a game the phone's bar with the back arrow is hidden. If the phone stops the app in the middle of a game, the

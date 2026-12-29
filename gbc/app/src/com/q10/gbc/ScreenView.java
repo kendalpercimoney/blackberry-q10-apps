@@ -22,6 +22,9 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
     private Listener listener;
     private int grid = Pixels.WIDTH;    // height of the view in big pixels
     private int held, on;               // buttons, as bits
+    static final int STRIP_MS = 3000;   // how long the buttons stay after a touch
+    private boolean strip = true, waking; // buttons showing; this touch only brought them back
+    private final Runnable hideStrip = new Runnable() { public void run() { strip = false; refresh(); } };
     private String message;
     private final Object ui = new Object();
     private Pixels drawn; private boolean uiChanged; private int uiTop; // guarded by ui; rows above uiTop are not used
@@ -54,7 +57,9 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
     void setMode(int m) { mode = m; refresh(); }
     void setListener(Listener l) { listener = l; }
     /** Shows a page instead of the game, or the game again if null. */
-    void setPage(Page p) { page = p; held = 0; removeCallbacks(glide); refresh(); }
+    void setPage(Page p) { page = p; held = 0; removeCallbacks(glide); showStrip(); }
+    /** Shows the buttons under the game, for a few seconds. */
+    void showStrip() { strip = true; removeCallbacks(hideStrip); postDelayed(hideStrip, STRIP_MS); refresh(); }
     void setOn(int bits) { on = bits; refresh(); }
     /** Shows a line of text for a moment. */
     void message(String s) { message = s; removeCallbacks(clear); postDelayed(clear, 2200); refresh(); }
@@ -71,7 +76,7 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
             if (drawn == null || drawn.height != grid) drawn = new Pixels(grid);
             int top = grid;
             if (page != null) { page.setHeight(grid); page.draw(drawn); top = 0; }
-            else if (mode != FILL) { top = under(grid, mode); Strip.draw(drawn, top, held, on); }
+            else if (mode != FILL) { top = under(grid, mode); if (strip) Strip.draw(drawn, top, held, on); else drawn.fill(0, top, drawn.width, grid - top, 0xFF000000); }
             if (message != null) {
                 int y = (page != null || mode == FILL ? grid : top) - 24;
                 drawn.fill(0, y, drawn.width, 24, Pixels.MID);
@@ -99,9 +104,13 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
         }
         if (listener == null) return true;
         if (mode == FILL) { if (what == MotionEvent.ACTION_UP) listener.onTap(); return true; }
+        boolean ends = what == MotionEvent.ACTION_UP || what == MotionEvent.ACTION_CANCEL;
+        if (what == MotionEvent.ACTION_DOWN) { waking = !strip; showStrip(); removeCallbacks(hideStrip); } // they stay while a finger is down
+        if (ends) showStrip();
+        if (waking) return true;
         // Every finger counts, so a button works while another is held.
         int bits = 0, top = under(grid, mode) - 2;
-        if (what != MotionEvent.ACTION_UP && what != MotionEvent.ACTION_CANCEL) for (int i = 0; i < e.getPointerCount(); i++)
+        if (!ends) for (int i = 0; i < e.getPointerCount(); i++)
             if (!(what == MotionEvent.ACTION_POINTER_UP && i == e.getActionIndex()) && e.getY(i) * k >= top) bits |= 1 << Strip.at((int) (e.getX(i) * k));
         if (what == MotionEvent.ACTION_MOVE) bits &= held; // sliding onto a button does not press it
         if (bits != held) { int fresh = bits & ~held; held = bits; refresh(); listener.onStrip(bits, fresh); }
@@ -164,7 +173,7 @@ final class ScreenView extends SurfaceView implements SurfaceHolder.Callback {
                 if (c == null) continue;
                 try {
                     int w = c.getWidth(), h = c.getHeight();
-                    c.drawColor(Pixels.DARK);
+                    c.drawColor(overlay != null && overlayTop == 0 ? Pixels.DARK : Color.BLACK);
                     if (overlay == null || overlayTop > 0) c.drawBitmap(bitmap, null, place(w, h, mode), sharp);
                     if (overlay != null && overlayTop < overlay.getHeight())
                         c.drawBitmap(overlay, new Rect(0, overlayTop, overlay.getWidth(), overlay.getHeight()),

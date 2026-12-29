@@ -15,7 +15,7 @@ final class Strip {
     }
     /** Draws the buttons between y and the bottom. Bits say which are held down and which are switched on. */
     static void draw(Pixels g, int y, int held, int on) {
-        g.fill(0, y, g.width, g.height - y, Pixels.DARK);
+        g.fill(0, y, g.width, g.height - y, 0xFF000000);
         int h = Math.min(30, g.height - y - 4), top = y + (g.height - y - h) / 2, x = 0;
         for (int i = 0; i < NAMES.length; i++) {
             boolean lit = (held >> i & 1) != 0, set = (on >> i & 1) != 0;
