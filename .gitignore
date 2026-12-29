@@ -1,0 +1,17 @@
+# signing key: never publish
+*.p12
+*.apk
+*.bar
+build/
+.DS_Store
+# downloaded tools
+gbc/tools/*.jar
+gbc/tools/aapt2
+gbc/tools/robolectric/
+# other people's test programs and pictures
+gbc/roms/
+gbc/test/ref/
+gbc/test/.mac.txt
+# not part of the apps
+/flash_q10.sh
+/install_term49.py

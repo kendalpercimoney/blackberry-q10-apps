@@ -1,0 +1,976 @@
+diff -ru a/cpu.c b/cpu.c
+--- a/cpu.c	2026-12-29 16:01:43
++++ b/cpu.c	2026-12-29 16:01:43
+@@ -5,8 +5,8 @@
+ #include "sound.h"
+ 
+ // For cycle accurate emulation this needs to be 1
+-// Anything above 10 have diminishing returns
+-#define COUNTERS_TICK_PERIOD 8
++// Anything above 10 have diminishing returns. Q10: was 8; 1 costs nothing measurable here
++#define COUNTERS_TICK_PERIOD 1
+ #define CPU_DISASSEMBLER 0
+ 
+ static const byte cycles_table[256] =
+@@ -192,7 +192,8 @@
+ 			{
+ 				gb_hw_interrupt(IF_TIMER, 1);
+ 				gb_hw_interrupt(IF_TIMER, 0);
+-				tima = R_TMA;
++				// Q10: keep what is left over, or timers run slow
++				tima = R_TMA + (tima - 256) % (256 - R_TMA);
+ 			}
+ 			R_TIMA = tima;
+ 		}
+@@ -284,6 +285,46 @@
+ 	return 2;
+ }
+ 
++/* Q10: the CPU is asleep, so only the counters move. Jump over every whole tick before
++ * the next event (screen step, timer overflow, end of a serial transfer, end of our time)
++ * and let the normal loop handle the event itself, so the result is exactly the same.
++ * Returns the time that remains. */
++static inline int skip_idle(int remaining)
++{
++	const int t = COUNTERS_TICK_PERIOD;
++	int ticks = (remaining - 1) / t;
++	int lcd = (GB.cycles - 1) / (cpu.double_speed ? t : t * 2);
++
++	if (lcd < ticks)
++		ticks = lcd;
++	if (R_TAC & 0x04)
++	{
++		int shift = ((((-R_TAC) & 3) << 1) + 1);
++		int timer = (((256 - R_TIMA) << 9) - 1 - (int)cpu.timer) / (t << shift);
++		if (timer < ticks)
++			ticks = timer;
++	}
++	if (GB.serial > 0)
++	{
++		int serial = (GB.serial - 1) / (t * 2);
++		if (serial < ticks)
++			ticks = serial;
++	}
++	if (ticks <= 0)
++		return remaining;
++
++	int cycles = ticks * t;
++	timer_advance(cycles);
++	serial_advance(cycles);
++	remaining -= cycles;
++	if (!cpu.double_speed)
++		cycles *= 2;
++	GB.cycles -= cycles;
++	GB.clock += cycles;
++	gb_sound_advance(cycles);
++	return remaining;
++}
++
+ /* gb_cpu_emulate()
+ 	Emulate CPU for time no less than specified
+ 
+@@ -307,6 +348,8 @@
+ next:
+ 	/* Skip idle cycles */
+ 	if (cpu.halted) {
++		if (count == 0)
++			remaining = skip_idle(remaining);
+ 		clen = 1;
+ 		goto _skip;
+ 	}
+@@ -792,13 +835,10 @@
+ 			count <<= 1;
+ 
+ 		/* Advance fixed-speed counters */
+-		gb_lcd_emulate(count);
++		if ((GB.cycles -= count) <= 0)
++			gb_lcd_step();
+ 		gb_sound_advance(count);
+-		// gb_sound_emulate(count);
+-
+-		// Here we could calculate when the next event is going to happen
+-		// So that we can skip even more cycles, but it doesn't seem to save
+-		// much more CPU and adds lots of complexity...
++		GB.clock += count;
+ 		count = 0;
+ 	}
+ 
+diff -ru a/gnuboy.c b/gnuboy.c
+--- a/gnuboy.c	2026-12-29 16:01:43
++++ b/gnuboy.c	2026-12-29 16:01:43
+@@ -9,7 +9,6 @@
+ #define hw GB
+ 
+ // Set in the far future for VBA-M support
+-#define RTC_BASE 1893456000
+ 
+ #define BANK_SIZE 0x4000
+ 
+@@ -88,11 +87,20 @@
+ 	if (!(R_LCDC & 0x80)) {
+ 		cycles += 154 * 228;
+ 		cycles -= gb_cpu_emulate(cycles);
++		gb_rtc_sync();
+ 		return;
+ 	}
+ 
+ 	// We emulate until vblank (0..144)
+-	while (R_LY <= 144) {
++	// Q10: a game can switch the screen off here and leave it off, so LY never gets there.
++	// Give up after four frames' worth of time instead of looping for ever. (Not sooner: ending
++	// a frame early shifts timing slightly, and four frames of sound still fit the buffer.)
++	for (int lines = 0; R_LY <= 144; lines++) {
++		if (lines >= 4 * 154 && (!(R_LCDC & 0x80) || lines >= 5 * 154)) {
++			gb_rtc_sync();
++			gb_sound_emulate();
++			return;
++		}
+ 		cycles += 228;
+ 		cycles -= gb_cpu_emulate(cycles);
+ 	}
+@@ -187,7 +195,7 @@
+ 	MESSAGE_INFO("loading bank %d.\n", bank);
+ 	while (!cart.rombanks[bank])
+ 	{
+-		int i = rand() & 0xFF;
++		int i = lrand48() & 0xFF;
+ 		if (cart.rombanks[i])
+ 		{
+ 			MESSAGE_INFO("reclaiming bank %d.\n", i);
+@@ -242,7 +250,7 @@
+ 	cart.name[16] = 0;
+ 
+ 	cart.has_battery = (type == 3 || type == 6 || type == 9 || type == 13 || type == 15 ||
+-						type == 16 || type == 19 || type == 27 || type == 30 || type == 255);
++						type == 16 || type == 19 || type == 27 || type == 30 || type == 254 || type == 255);
+ 	cart.has_rtc  = (type == 15 || type == 16);
+ 	cart.has_rumble = (type == 28 || type == 29 || type == 30);
+ 	cart.has_sensor = (type == 34);
+@@ -385,22 +393,6 @@
+ 	MESSAGE_INFO("Cart loaded: name='%s', hw=%s, mbc=%s, romsize=%dK, ramsize=%dK, colorize=%d\n",
+ 		cart.name, hw_types[hw.hwtype], mbc_names[cart.mbc], cart.romsize * 16, cart.ramsize * 8, cart.colorize);
+ 
+-	// Apply game-specific hacks
+-	if (memcmp(cart.name, "SIREN GB2 ", 10) == 0 || memcmp(cart.name, "DONKEY KONG", 12) == 0)
+-	{
+-		MESSAGE_INFO("HACK: Window offset hack enabled (12)\n");
+-		hw.compat.window_offset = 12;
+-	}
+-	else if (memcmp(cart.name, "RES EVIL GD", 11) == 0 || memcmp(cart.name, "BIOHAZARDGDB", 12) == 0)
+-	{
+-		MESSAGE_INFO("HACK: Window offset hack enabled (10)\n");
+-		hw.compat.window_offset = 10;
+-	}
+-	else
+-	{
+-		hw.compat.window_offset = 0;
+-	}
+-
+ 	return 0;
+ }
+ 
+@@ -496,7 +488,7 @@
+ 
+ void gnuboy_set_time(int day, int hour, int minute, int second)
+ {
+-	cart.rtc.d = day % 365;
++	cart.rtc.d = day & 511;
+ 	cart.rtc.h = hour % 24;
+ 	cart.rtc.m = minute % 60;
+ 	cart.rtc.s = second % 60;
+@@ -561,17 +553,20 @@
+ 
+ 	if (cart.has_rtc)
+ 	{
+-		uint32_t rtc_buf[12];
++		uint32_t rtc_buf[12] = {0};
+ 
+-		if (fseek(f, cart.ramsize * 8192, SEEK_SET) == 0 && fread(&rtc_buf, 48, 1, f) == 1)
++		// Q10: the usual layout: 5 registers, 5 latched registers, Unix time (4 or 8 bytes)
++		if (fseek(f, cart.ramsize * 8192, SEEK_SET) == 0 && fread(rtc_buf, 1, 48, f) >= 44)
+ 		{
+ 			cart.rtc = (gb_rtc_t){
+-				.s = rtc_buf[0],
+-				.m = rtc_buf[1],
+-				.h = rtc_buf[2],
+-				.d = rtc_buf[3],
+-				.flags = rtc_buf[4],
++				.s = rtc_buf[0] & 0x3F,
++				.m = rtc_buf[1] & 0x3F,
++				.h = rtc_buf[2] & 0x1F,
++				.d = (rtc_buf[3] & 0xFF) | ((rtc_buf[4] & 1) << 8),
++				.flags = rtc_buf[4] & 0xC0,
+ 				.regs = {rtc_buf[5], rtc_buf[6], rtc_buf[7], rtc_buf[8], rtc_buf[9]},
++				.wall = rtc_buf[10],
++				.synced = hw.clock,
+ 			};
+ 			MESSAGE_INFO("Loaded RTC section %03d %02d:%02d:%02d.\n", cart.rtc.d, cart.rtc.h, cart.rtc.m, cart.rtc.s);
+ 		}
+@@ -620,24 +615,24 @@
+ 
+ 	if (cart.has_rtc)
+ 	{
+-		uint64_t rt = RTC_BASE + cart.rtc.s + (cart.rtc.m * 60) + (cart.rtc.h * 3600) + (cart.rtc.d * 86400);
+-		uint32_t *rtp = (uint32_t*)&rt;
++		gb_rtc_sync();
+ 		uint32_t rtc_buf[12] = {
+ 			cart.rtc.s,
+ 			cart.rtc.m,
+ 			cart.rtc.h,
+-			cart.rtc.d,
+-			cart.rtc.flags,
++			cart.rtc.d & 0xFF,
++			(cart.rtc.flags & 0xC0) | (cart.rtc.d >> 8),
+ 			cart.rtc.regs[0],
+ 			cart.rtc.regs[1],
+ 			cart.rtc.regs[2],
+ 			cart.rtc.regs[3],
+ 			cart.rtc.regs[4],
+-			rtp[0],
+-			rtp[1],
++			cart.rtc.wall,
++			0,
+ 		};
+ 		if (fseek(f, cart.ramsize * 8192, SEEK_SET) == 0 && fwrite(&rtc_buf, 48, 1, f) == 1)
+ 		{
++			cart.rtc.dirty = 0;
+ 			MESSAGE_INFO("Saved RTC section.\n");
+ 		}
+ 	}
+@@ -742,6 +737,7 @@
+ 		I4("rtcm", &hw.cart->rtc.m),
+ 		I4("rtcs", &hw.cart->rtc.s),
+ 		I4("rtct", &hw.cart->rtc.ticks),
++		I4("wall", &hw.cart->rtc.wall),
+ 		I1("rtR8", &hw.cart->rtc.regs[0]),
+ 		I1("rtR9", &hw.cart->rtc.regs[1]),
+ 		I1("rtRA", &hw.cart->rtc.regs[2]),
+@@ -772,6 +768,9 @@
+ 		END
+ 	};
+ 
++	if (save)
++		gb_rtc_sync();
++
+ 	byte *buf = calloc(1, 4096);
+ 	if (!buf) return -2;
+ 
+@@ -881,6 +880,7 @@
+ 
+ 		// Older saves might overflow this
+ 		cart.rambank &= (cart.ramsize - 1);
++		cart.rtc.synced = hw.clock;
+ 
+ 		gb_lcd_pal_dirty();
+ 		gb_sound_dirty();
+diff -ru a/gnuboy.h b/gnuboy.h
+--- a/gnuboy.h	2026-12-29 16:01:43
++++ b/gnuboy.h	2026-12-29 16:01:43
+@@ -8,7 +8,11 @@
+ #include <rg_system.h>
+ #define LOG_PRINTF(level, x...) rg_system_log(RG_LOG_PRINTF, NULL, x)
+ #else
++#ifdef GB_QUIET
++#define LOG_PRINTF(level, x...) ((void)0)
++#else
+ #define LOG_PRINTF(level, x...) printf(x)
++#endif
+ #define IRAM_ATTR
+ #endif
+ 
+diff -ru a/hw.c b/hw.c
+--- a/hw.c	2026-12-29 16:01:43
++++ b/hw.c	2026-12-29 16:01:43
+@@ -11,79 +11,106 @@
+ 
+ #define hw GB
+ 
++/*
++ * Q10: cartridge clock (MBC3), rewritten. Days run 0-511 as on hardware (were 0-364) and the
++ * clock counts emulated time to the cycle instead of once per frame.
++ */
++static void rtc_second(void)
++{
++	// Out of range values, which a game can write, roll over without a carry
++	cart.rtc.s = (cart.rtc.s + 1) & 0x3F;
++	if (cart.rtc.s != 60)
++		return;
++	cart.rtc.s = 0;
++	cart.rtc.m = (cart.rtc.m + 1) & 0x3F;
++	if (cart.rtc.m != 60)
++		return;
++	cart.rtc.m = 0;
++	cart.rtc.h = (cart.rtc.h + 1) & 0x1F;
++	if (cart.rtc.h != 24)
++		return;
++	cart.rtc.h = 0;
++	if (++cart.rtc.d > 511)
++	{
++		cart.rtc.d = 0;
++		cart.rtc.flags |= 0x80;
++	}
++}
++
++/* Bring the clock up to date with the emulated time that has passed. */
++void gb_rtc_sync(void)
++{
++	unsigned passed = hw.clock - cart.rtc.synced;
++	cart.rtc.synced = hw.clock;
++	if (cart.rtc.hold || (cart.rtc.flags & 0x40))
++		return;
++	cart.rtc.ticks += passed;
++	while (cart.rtc.ticks >= RTC_SECOND)
++	{
++		cart.rtc.ticks -= RTC_SECOND;
++		rtc_second();
++	}
++}
++
++/* Move the clock forward by real time that passed while the game was not running. */
++void gb_rtc_advance(uint32_t seconds)
++{
++	if (cart.rtc.flags & 0x40)
++		return;
++	uint32_t t = cart.rtc.s + cart.rtc.m * 60 + cart.rtc.h * 3600 + seconds % 86400;
++	uint32_t d = cart.rtc.d + seconds / 86400 + t / 86400;
++	t %= 86400;
++	cart.rtc.s = t % 60;
++	cart.rtc.m = t / 60 % 60;
++	cart.rtc.h = t / 3600;
++	if (d > 511)
++		cart.rtc.flags |= 0x80;
++	cart.rtc.d = d & 511;
++}
++
+ static void rtc_latch(byte b)
+ {
+ 	if ((cart.rtc.latch ^ b) & b & 1)
+ 	{
++		gb_rtc_sync();
+ 		cart.rtc.regs[0] = cart.rtc.s;
+ 		cart.rtc.regs[1] = cart.rtc.m;
+ 		cart.rtc.regs[2] = cart.rtc.h;
+-		cart.rtc.regs[3] = cart.rtc.d;
+-		cart.rtc.regs[4] = cart.rtc.flags;
++		cart.rtc.regs[3] = cart.rtc.d & 0xFF;
++		cart.rtc.regs[4] = (cart.rtc.flags & 0xC0) | (cart.rtc.d >> 8);
+ 	}
+ 	cart.rtc.latch = b & 1;
+ }
+ 
+-
+ static void rtc_write(byte b)
+ {
++	gb_rtc_sync();
+ 	switch (cart.rtc.sel & 0xf)
+ 	{
+ 	case 0x8: // Seconds
+-		cart.rtc.regs[0] = b;
+-		cart.rtc.s = b % 60;
++		cart.rtc.regs[0] = cart.rtc.s = b & 0x3F;
++		cart.rtc.ticks = 0;
+ 		break;
+ 	case 0x9: // Minutes
+-		cart.rtc.regs[1] = b;
+-		cart.rtc.m = b % 60;
++		cart.rtc.regs[1] = cart.rtc.m = b & 0x3F;
+ 		break;
+ 	case 0xA: // Hours
+-		cart.rtc.regs[2] = b;
+-		cart.rtc.h = b % 24;
++		cart.rtc.regs[2] = cart.rtc.h = b & 0x1F;
+ 		break;
+ 	case 0xB: // Days (lower 8 bits)
+ 		cart.rtc.regs[3] = b;
+-		cart.rtc.d = ((cart.rtc.d & 0x100) | b) % 365;
++		cart.rtc.d = (cart.rtc.d & 0x100) | b;
+ 		break;
+ 	case 0xC: // Flags (days upper 1 bit, carry, stop)
+-		cart.rtc.regs[4] = b;
+-		cart.rtc.flags = b;
+-		cart.rtc.d = ((cart.rtc.d & 0xff) | ((b&1)<<9)) % 365;
++		cart.rtc.regs[4] = b & 0xC1;
++		cart.rtc.flags = b & 0xC0;
++		cart.rtc.d = (cart.rtc.d & 0xff) | ((b & 1) << 8);
+ 		break;
+ 	}
+ 	cart.rtc.dirty = 1;
+ }
+ 
+ 
+-static void rtc_tick()
+-{
+-	if ((cart.rtc.flags & 0x40))
+-		return; // rtc stop
+-
+-	if (++cart.rtc.ticks >= 60)
+-	{
+-		if (++cart.rtc.s >= 60)
+-		{
+-			if (++cart.rtc.m >= 60)
+-			{
+-				if (++cart.rtc.h >= 24)
+-				{
+-					if (++cart.rtc.d >= 365)
+-					{
+-						cart.rtc.d = 0;
+-						cart.rtc.flags |= 0x80;
+-					}
+-					cart.rtc.h = 0;
+-				}
+-				cart.rtc.m = 0;
+-			}
+-			cart.rtc.s = 0;
+-		}
+-		cart.rtc.ticks = 0;
+-	}
+-}
+-
+-
+ /*
+  * gb_hw_interrupt changes the virtual interrupt line(s) defined by i
+  * The interrupt fires (added to R_IF) when the line transitions from 0 to 1.
+@@ -247,6 +274,7 @@
+ 		memset(hw.rambanks, 0xff, 8 * 4096);
+ 		memset(cart.rambanks, 0xff, cart.ramsize * 8192);
+ 		memset(&cart.rtc, 0, sizeof(gb_rtc_t));
++		cart.rtc.synced = hw.clock;
+ 	}
+ 
+ 	memset(hw.rmap, 0, sizeof(hw.rmap));
+@@ -268,7 +296,7 @@
+ void gb_hw_vblank(void)
+ {
+ 	hw.frames++;
+-	rtc_tick();
++	gb_rtc_sync();
+ 	gb_sound_emulate();
+ }
+ 
+@@ -293,11 +321,16 @@
+ 		gnuboy_load_bank(rombank);
+ 	}
+ 
+-	// ROM
+-	hw.rmap[0x0] = cart.rombanks[0];
+-	hw.rmap[0x1] = cart.rombanks[0];
+-	hw.rmap[0x2] = cart.rombanks[0];
+-	hw.rmap[0x3] = cart.rombanks[0];
++	// ROM (Q10: large MBC1 games can also switch the first half)
++	int lowbank = 0;
++	if (cart.mbc == MBC_MBC1 && cart.bankmode)
++		lowbank = cart.rombank & 0x60 & (cart.romsize - 1);
++	if (cart.rombanks[lowbank] == NULL)
++		gnuboy_load_bank(lowbank);
++	hw.rmap[0x0] = cart.rombanks[lowbank];
++	hw.rmap[0x1] = cart.rombanks[lowbank];
++	hw.rmap[0x2] = cart.rombanks[lowbank];
++	hw.rmap[0x3] = cart.rombanks[lowbank];
+ 
+ 	// Force bios to go through gb_hw_read (speed doesn't really matter here)
+ 	if (hw.bios && (R_BIOS & 1) == 0)
+@@ -359,15 +392,14 @@
+ 			cart.rombank = (cart.rombank & 0x60) | (b & 0x1F);
+ 			break;
+ 		case 0x4000:
+-			if (cart.bankmode)
+-				cart.rambank = b & 0x03;
+-			else
+-				cart.rombank = (cart.rombank & 0x1F) | ((int)(b&3)<<5);
++			cart.rombank = (cart.rombank & 0x1F) | ((int)(b&3)<<5);
+ 			break;
+ 		case 0x6000:
+ 			cart.bankmode = b & 0x1;
+ 			break;
+ 		}
++		// Q10: one 2-bit register serves both; never reach past the RAM that exists
++		cart.rambank = cart.bankmode ? (cart.rombank >> 5) & (cart.ramsize - 1) : 0;
+ 		break;
+ 
+ 	case MBC_MBC2:
+@@ -375,7 +407,7 @@
+ 		if ((a & 0xC100) == 0x0000)
+ 			cart.enableram = ((b & 0x0F) == 0x0A);
+ 		else if ((a & 0xC100) == 0x0100)
+-			cart.rombank = b & 0x0F;
++			cart.rombank = (b & 0x0F) ?: 1;
+ 		break;
+ 
+ 	case MBC_HUC3:
+@@ -490,6 +522,11 @@
+ 		}
+ 		else
+ 		{
++			if (cart.mbc == MBC_MBC2) // Q10: 512 half-bytes, repeated
++			{
++				a &= 0x1FF;
++				b |= 0xF0;
++			}
+ 			if (cart.rambanks[cart.rambank][a & 0x1FFF] != b)
+ 			{
+ 				cart.rambanks[cart.rambank][a & 0x1FFF] = b;
+@@ -549,6 +586,9 @@
+ 				break;
+ 			case RI_DIV:
+ 				REG(r) = 0;
++				// Q10: the hidden lower bits, which also drive the timer, are cleared too
++				hw.cpu->div = 0;
++				hw.cpu->timer = 0;
+ 				break;
+ 			case RI_TIMA:
+ 			case RI_TMA:
+@@ -685,7 +725,9 @@
+ 		if (!cart.enableram)
+ 			return 0xFF;
+ 		if (cart.rtc.sel & 8)
+-			return cart.rtc.regs[cart.rtc.sel & 7];
++			return (cart.rtc.sel & 7) < 5 ? cart.rtc.regs[cart.rtc.sel & 7] : 0xFF;
++		if (cart.mbc == MBC_MBC2)
++			return cart.rambanks[0][a & 0x1FF] | 0xF0;
+ 		return cart.rambanks[cart.rambank][a & 0x1FFF];
+ 
+ 	case 0xC000: // System RAM
+diff -ru a/hw.h b/hw.h
+--- a/hw.h	2026-12-29 16:01:43
++++ b/hw.h	2026-12-29 16:01:43
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <string.h>
++
+ #define IF_VBLANK 0x01
+ #define IF_STAT   0x02
+ #define IF_TIMER  0x04
+@@ -166,7 +168,10 @@
+ typedef struct
+ {
+ 	int sel, flags, latch, dirty;
+-	int ticks; // Ticks (60 = +1s)
++	int ticks; // Q10: part of a second, in RTC_SECOND units
++	unsigned synced; // Q10: value of GB.clock when the clock was last brought up to date
++	bool hold; // Q10: stand still (fast forward)
++	uint32_t wall; // Q10: real time (Unix seconds) that this clock belongs to, 0 = unknown
+ 	int d, h, m, s; // Current time
+ 	int regs[5]; // Latched time
+ } gb_rtc_t;
+@@ -217,6 +222,7 @@
+ 	byte *bios;
+ 
+ 	int cycles;		// LCDC cycles (master emulation counter)
++	unsigned clock;	// Q10: free-running count of double-speed cycles
+ 
+ 	int ilines;		// Interrupt lines
+ 	int pad;		// Button status
+@@ -254,13 +260,10 @@
+ 		size_t pos, len;
+ 	} audio;
+ 
+-	struct {
+-		// Fix for Fushigi no Dungeon - Fuurai no Shiren GB2 and Donkey Kong
+-		// This hack simply constrains the window top position
+-		int window_offset;
+-	} compat;
+ } gb_t;
+ 
++#define RTC_SECOND 2097152 // double-speed cycles
++
+ extern gb_cart_t cart;
+ extern gb_t GB;
+ #define host GB
+@@ -274,6 +277,8 @@
+ void gb_hw_write(unsigned a, byte b);
+ byte gb_hw_read(unsigned a);
+ void gb_hw_vblank(void);
++void gb_rtc_sync(void);
++void gb_rtc_advance(uint32_t seconds);
+ 
+ 
+ static inline byte readb(unsigned a)
+@@ -296,7 +301,9 @@
+ 	{
+ 		return readb(a) | (readb(a + 1) << 8);
+ 	}
+-	return *(uint16_t *)(p + a);
++	uint16_t w;
++	memcpy(&w, p + a, 2); // Q10: may be unaligned
++	return w;
+ }
+ 
+ static inline void writew(unsigned a, uint16_t w)
+@@ -309,6 +316,6 @@
+ 	}
+ 	else
+ 	{
+-		*(uint16_t *)(p + a) = w;
++		memcpy(p + a, &w, 2);
+ 	}
+ }
+diff -ru a/lcd.c b/lcd.c
+--- a/lcd.c	2026-12-29 16:01:43
++++ b/lcd.c	2026-12-29 16:01:43
+@@ -15,15 +15,12 @@
+ 
+ #define priused(attr) ({uint32_t *a = (uint32_t *)(attr); (int)((a[0]|a[1]|a[2]|a[3]|a[4]|a[5]|a[6]|a[7])&0x80808080);})
+ 
+-#define blendcpy(dest, src, b, cnt) {					\
+-	byte *s = (src), *d = (dest), _b = (b), c = (cnt); 	\
+-	while(c--) *(d + c) = *(s + c) | _b; 				\
+-}
+-
+ #define VBANKS GB.vbanks
+ #define CYCLES GB.cycles
+ 
+-static byte BUF[0x100];
++/* Q10: 8 spare bytes in front, so a tile that starts left of the screen can be drawn whole. */
++static byte LINE[8 + 0x100 + 8];
++#define BUF (LINE + 8)
+ static int WX, WY;
+ static bool pal_dirty;
+ 
+@@ -32,29 +29,29 @@
+  * Drawing routines
+  */
+ 
+-__attribute__((optimize("unroll-loops")))
+-static inline byte *get_patpix(int tile, int x)
++/* Q10: spread[n] is the byte n written out as 8 pixels of 0 or 1, left to right.
++ * A tile row is then two lookups instead of 8 rounds of shifting. mirror[] is flipped. */
++static uint32_t spread[256][2], mirror[256][2];
++
++static void init_tables(void)
+ {
+-	const byte *vram = VBANKS[0];
+-	static byte pix[8];
++	for (int n = 0; n < 256; n++)
++	{
++		byte *a = (byte *)spread[n], *b = (byte *)mirror[n];
++		for (int k = 0; k < 8; k++)
++			a[7 - k] = b[k] = (n >> k) & 1;
++	}
++}
+ 
+-	if (tile & (1 << 11)) // Vertical Flip
+-		vram += ((tile & 0x3FF) << 4) | ((7 - x) << 1);
+-	else
+-		vram += ((tile & 0x3FF) << 4) | (x << 1);
+-
+-	if (tile & (1 << 10)) // Horizontal Flip
+-		for (int k = 0; k < 8; ++k)
+-		{
+-			pix[k] = ((vram[0] >> k) & 1) | (((vram[1] >> k) & 1) << 1);
+-		}
+-	else
+-		for (int k = 0; k < 8; ++k)
+-		{
+-			pix[7 - k] = ((vram[0] >> k) & 1) | (((vram[1] >> k) & 1) << 1);
+-		}
+-
+-	return pix;
++/* Draws one 8-pixel tile row at dest (any alignment), with attr or'd into each pixel. */
++static inline void draw_tile(byte *dest, int tile, int y, byte attr)
++{
++	const byte *row = VBANKS[0] + ((tile & 0x3FF) << 4) + (((tile & (1 << 11)) ? 7 - y : y) << 1);
++	uint32_t (*tab)[2] = (tile & (1 << 10)) ? mirror : spread;
++	const uint32_t *lo = tab[row[0]], *hi = tab[row[1]];
++	uint32_t all = attr * 0x01010101u;
++	uint32_t px[2] = { lo[0] | (hi[0] << 1) | all, lo[1] | (hi[1] << 1) | all };
++	memcpy(dest, px, 8);
+ }
+ 
+ static inline void tilebuf(int S, int T, int WT, int *WND, int *BG)
+@@ -156,51 +153,13 @@
+ 	}
+ }
+ 
+-static inline void bg_scan(int U, int V, int *BG)
++/* step 2: tile, attribute pairs (Color); step 1: tiles only, all with the same attribute. */
++static inline void scan_tiles(byte *dest, int count, int y, const int *tile, int step, byte attr)
+ {
+-	int cnt;
+-	byte *src, *dest;
+-	int *tile;
+-
+-	if (WX <= 0) return;
+-
+-	cnt = WX;
+-	tile = BG;
+-	dest = BUF;
+-
+-	src = get_patpix(*(tile++), V) + U;
+-	memcpy(dest, src, 8-U);
+-	dest += 8-U;
+-	cnt -= 8-U;
+-
+-	while (cnt >= 0)
+-	{
+-		src = get_patpix(*(tile++), V);
+-		memcpy(dest, src, 8);
+-		dest += 8;
+-		cnt -= 8;
+-	}
++	for (; count > 0; count -= 8, dest += 8, tile += step)
++		draw_tile(dest, tile[0], y, step == 2 ? tile[1] : attr);
+ }
+ 
+-static inline void wnd_scan(int WV, int *WND)
+-{
+-	int cnt;
+-	byte *src, *dest;
+-	int *tile;
+-
+-	cnt = 160 - WX;
+-	tile = WND;
+-	dest = BUF + WX;
+-
+-	while (cnt >= 0)
+-	{
+-		src = get_patpix(*(tile++), WV);
+-		memcpy(dest, src, 8);
+-		dest += 8;
+-		cnt -= 8;
+-	}
+-}
+-
+ static inline void bg_scan_pri(int S, int T, int U, byte *PRI)
+ {
+ 	int cnt, i;
+@@ -262,53 +221,6 @@
+ 	memset(dest, src[i]&128, cnt);
+ }
+ 
+-static inline void bg_scan_color(int U, int V, int *BG)
+-{
+-	int cnt;
+-	byte *src, *dest;
+-	int *tile;
+-
+-	if (WX <= 0) return;
+-
+-	cnt = WX;
+-	tile = BG;
+-	dest = BUF;
+-
+-	src = get_patpix(*(tile++), V) + U;
+-	blendcpy(dest, src, *(tile++), 8-U);
+-	dest += 8-U;
+-	cnt -= 8-U;
+-
+-	while (cnt >= 0)
+-	{
+-		src = get_patpix(*(tile++), V);
+-		blendcpy(dest, src, *(tile++), 8);
+-		dest += 8;
+-		cnt -= 8;
+-	}
+-}
+-
+-static inline void wnd_scan_color(int WV, int *WND)
+-{
+-	int cnt;
+-	byte *src, *dest;
+-	int *tile;
+-
+-	if (WX >= 160) return;
+-
+-	cnt = 160 - WX;
+-	tile = WND;
+-	dest = BUF + WX;
+-
+-	while (cnt >= 0)
+-	{
+-		src = get_patpix(*(tile++), WV);
+-		blendcpy(dest, src, *(tile++), 8);
+-		dest += 8;
+-		cnt -= 8;
+-	}
+-}
+-
+ static inline int spr_enum(gb_vs_t *VS)
+ {
+ 	if (!(R_LCDC & 0x02))
+@@ -390,13 +302,16 @@
+ 
+ static inline void spr_scan(gb_vs_t *VS, int ns, byte *PRI)
+ {
+-	byte *src, *dest, *bg, *pri;
++	byte tile[8], *src, *dest, *bg, *pri;
+ 	int i, b, x, pal;
+-	byte bgdup[256];
++	byte bgdup[160];
+ 
+-	memcpy(bgdup, BUF, 256);
++	if (!ns)
++		return;
++	memcpy(bgdup, BUF, sizeof(bgdup));
+ 
+ 	gb_vs_t *vs = &VS[ns-1];
++	bool on_top = IS_CGB && !(R_LCDC & 1); // Q10: master priority
+ 
+ 	for (; ns; ns--, vs--)
+ 	{
+@@ -406,7 +321,8 @@
+ 		if (x >= 160 || x <= -8)
+ 			continue;
+ 
+-		src = get_patpix(vs->pat, vs->v);
++		draw_tile(tile, vs->pat, vs->v, 0);
++		src = tile;
+ 		dest = BUF;
+ 
+ 		if (x < 0)
+@@ -421,8 +337,12 @@
+ 			else i = 8;
+ 		}
+ 
+-		if (vs->pri)
++		if (on_top)
+ 		{
++			while (i--) if (src[i]) dest[i] = pal|src[i];
++		}
++		else if (vs->pri)
++		{
+ 			bg = bgdup + (dest - BUF);
+ 			while (i--)
+ 			{
+@@ -451,7 +371,7 @@
+ 
+ void gb_lcd_init(void)
+ {
+-	return;
++	init_tables();
+ }
+ 
+ 
+@@ -470,7 +390,7 @@
+ 		memset(&GB.pal, 0, 128);
+ 	}
+ 
+-	memset(BUF, 0, sizeof(BUF));
++	memset(LINE, 0, sizeof(LINE));
+ 
+ 	WX = 0;
+ 	WY = R_WY;
+@@ -630,17 +550,29 @@
+ 	sprites on the line and probably other factors. States 1, 2 and 3
+ 	do not require precise sub-line CPU-LCDC sync, but state 0 might do.
+ */
++static int win_line;       /* Q10: the window's own line counter, as on hardware */
++static bool win_triggered; /* Q10: LY has matched WY during this frame */
++
+ static inline void lcd_renderline()
+ {
++	int SL = R_LY;
++	if (SL == 0)
++		win_line = 0, win_triggered = false;
++	if (R_WY == SL)
++		win_triggered = true;
++	bool win_on = win_triggered && (R_LCDC & 0x20) && R_WX <= 166 && (IS_CGB || (R_LCDC & 1));
++	int WL = win_line;
++	if (win_on)
++		win_line++;
++
+ 	if (!host.video.enabled || !host.video.buffer)
+ 		return;
+ 
+-	byte PRI[0x100];
++	byte pri_line[8 + 0x100], *PRI = pri_line + 8;
+ 	int WND[64];
+ 	int BG[64];
+ 	gb_vs_t VS[10];
+ 
+-	int SL = R_LY;
+ 	int SX = R_SCX;
+ 	int SY = (R_SCY + SL) & 0xff;
+ 	int S = SX >> 3;
+@@ -649,25 +581,20 @@
+ 	int V = SY & 7;
+ 
+ 	WX = R_WX - 7;
+-	if (WY>SL || WY<0 || WY>143 || WX<-7 || WX>160 || !(R_LCDC&0x20))
++	if (!win_on)
+ 		WX = 160;
+-	int WV = (SL - WY) & 7;
+-	int WT = (SL - WY) >> 3;
++	int WV = WL & 7;
++	int WT = WL >> 3;
+ 
+-	// Fix for Fushigi no Dungeon - Fuurai no Shiren GB2 and Donkey Kong
+-	// This is a hack, the real problem is elsewhere
+-	if (GB.compat.window_offset && (R_LCDC & 0x20))
+-	{
+-		WT %= GB.compat.window_offset;
+-	}
+-
+ 	int NS = spr_enum(VS);
+ 	tilebuf(S, T, WT, WND, BG);
+ 
+ 	if (IS_CGB)
+ 	{
+-		bg_scan_color(U, V, BG);
+-		wnd_scan_color(WV, WND);
++		if (WX > 0)
++			scan_tiles(BUF - U, WX + U, V, BG, 2, 0);
++		if (WX < 160)
++			scan_tiles(BUF + WX, 160 - WX, WV, WND, 2, 0);
+ 		if (NS)
+ 		{
+ 			bg_scan_pri(S, T, U, PRI);
+@@ -676,9 +603,12 @@
+ 	}
+ 	else
+ 	{
+-		bg_scan(U, V, BG);
+-		wnd_scan(WV, WND);
+-		blendcpy(BUF+WX, BUF+WX, 0x04, 160-WX);
++		if (WX > 0)
++			scan_tiles(BUF - U, WX + U, V, BG, 1, 0);
++		if (WX < 160)
++			scan_tiles(BUF + WX, 160 - WX, WV, WND, 1, 0x04);
++		if (!(R_LCDC & 1)) // Q10: background and window switched off
++			memset(LINE, 0, sizeof(LINE));
+ 	}
+ 
+ 	spr_scan(VS, NS, PRI);
+@@ -704,13 +634,9 @@
+ 	}
+ }
+ 
+-void gb_lcd_emulate(int cycles)
++/* Q10: called by gb_lcd_advance() only when the current step is over. */
++void gb_lcd_step(void)
+ {
+-	CYCLES -= cycles;
+-
+-	if (CYCLES > 0)
+-		return;
+-
+ 	/* LCD disabled */
+ 	if (!(R_LCDC & 0x80))
+ 	{
+diff -ru a/lcd.h b/lcd.h
+--- a/lcd.h	2026-12-29 16:01:43
++++ b/lcd.h	2026-12-29 16:01:43
+@@ -4,7 +4,7 @@
+ 
+ void gb_lcd_init(void);
+ void gb_lcd_reset(bool hard);
+-void gb_lcd_emulate(int cycles);
++void gb_lcd_step(void);
+ void gb_lcd_stat_trigger(void);
+ void gb_lcd_lcdc_change(byte b);
+ void gb_lcd_pal_dirty(void);
+diff -ru a/sound.c b/sound.c
+--- a/sound.c	2026-12-29 16:01:43
++++ b/sound.c	2026-12-29 16:01:43
+@@ -217,8 +217,9 @@
+ 			if (R_NR51 & 128) l += s;
+ 		}
+ 
+-		l *= (R_NR50 & 0x07);
+-		r *= ((R_NR50 & 0x70)>>4);
++		// Q10: the two volumes were swapped, and 0 means quiet, not silent
++		l *= ((R_NR50 & 0x70)>>4) + 1;
++		r *= (R_NR50 & 0x07) + 1;
+ 
+ 		l <<= 4;
+ 		r <<= 4;
