@@ -7,12 +7,12 @@ Small Android apps that keep a BlackBerry Q10 useful, made for its square screen
 | [GBC Player](gbc) | Plays Game Boy and Game Boy Color games with the keyboard |
 | [LocalSend Receive](localsend) | Receives files and text from [LocalSend](https://localsend.org) on the same Wi-Fi |
 
-| Playing | Choosing keys | Receiving files |
+| Playing | Menu | Receiving files |
 | --- | --- | --- |
-| ![µCity in GBC Player](docs/gbc-ucity.png) | ![Key settings in GBC Player](docs/gbc-keys.png) | ![LocalSend Receive asking before a transfer](docs/localsend-question.png) |
+| ![µCity in GBC Player, with buttons under the game](docs/gbc-ucity.png) | ![A drop-down list in the menu](docs/gbc-menu.png) | ![LocalSend Receive asking before a transfer](docs/localsend-question.png) |
 
-*The settings and question screens were drawn by the apps on a Q10. The game picture (µCity, a free game) was made on a
-computer at the size the phone uses.*
+*The LocalSend picture was drawn by the app on a Q10. The GBC Player pictures were made on a computer by the app's own
+code, at the size the phone uses. The game is µCity, which is free.*
 
 ## Install
 

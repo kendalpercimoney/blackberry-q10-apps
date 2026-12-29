@@ -19,10 +19,15 @@ final class Roms {
     static File dir(String n) { File d = new File(home(), n); d.mkdirs(); return d; }
 
     static String title(String path) {
-        if (path.equals(BUILTIN)) return "\u00b5City (free homebrew)";
+        if (path.equals(BUILTIN)) return "\u00b5City";
         String n = new File(path).getName();
         int dot = n.lastIndexOf('.');
         return dot > 0 ? n.substring(0, dot) : n;
+    }
+    /** Which console a game is for, as its file name says. */
+    static String kind(String path) {
+        String n = path.toLowerCase(Locale.US);
+        return n.endsWith(".gbc") ? "GBC" : n.endsWith(".zip") ? "ZIP" : "GB";
     }
     /** Name used for save files; matches the game's file name so saves can be swapped with other emulators. */
     static String saveName(String path) { return path.equals(BUILTIN) ? "ucity" : title(path); }

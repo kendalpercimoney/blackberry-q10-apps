@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.q10.gbc" android:versionCode="4" android:versionName="1.3">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.q10.gbc" android:versionCode="5" android:versionName="1.4">
   <uses-sdk android:minSdkVersion="18" android:targetSdkVersion="18"/>
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
   <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
   <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
   <application android:label="GBC Player" android:icon="@drawable/icon" android:theme="@android:style/Theme.Holo.NoActionBar">
-    <activity android:name=".LibraryActivity" android:configChanges="keyboard|keyboardHidden|orientation|screenSize" android:windowSoftInputMode="stateHidden">
+    <activity android:name=".LibraryActivity" android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout" android:windowSoftInputMode="stateHidden">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
-    <activity android:name=".GameActivity" android:exported="false" android:windowSoftInputMode="stateAlwaysHidden" android:configChanges="keyboard|keyboardHidden|orientation|screenSize" android:theme="@android:style/Theme.Holo.NoActionBar.Fullscreen"/>
+    <activity android:name=".GameActivity" android:exported="false" android:windowSoftInputMode="stateAlwaysHidden" android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout" android:theme="@android:style/Theme.Holo.NoActionBar.Fullscreen"/>
   </application>
 </manifest>

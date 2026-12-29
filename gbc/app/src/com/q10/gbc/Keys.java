@@ -33,14 +33,18 @@ final class Keys {
     static int code(KeyEvent e) {
         int code = e.getKeyCode();
         if (code != KeyEvent.KEYCODE_UNKNOWN) return code;
-        String s = e.getCharacters();
-        int c = s != null && s.length() == 1 ? s.charAt(0) : e.getUnicodeChar(0);
-        if (c == 0) c = e.getScanCode();
+        int c = character(e);
         if (c >= 128) return RAW + c;
         c = Character.toLowerCase(c);
         if (c >= 'a' && c <= 'z') return KeyEvent.KEYCODE_A + c - 'a';
         if (c >= '0' && c <= '9') return KeyEvent.KEYCODE_0 + c - '0';
         return c == ' ' ? KeyEvent.KEYCODE_SPACE : c == '\n' || c == '\r' ? KeyEvent.KEYCODE_ENTER : c > ' ' ? RAW + c : NONE;
+    }
+    /** The character of a press, or 0. */
+    static int character(KeyEvent e) {
+        String s = e.getCharacters();
+        int c = s != null && s.length() == 1 ? s.charAt(0) : e.getUnicodeChar(e.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN ? 0 : e.getMetaState());
+        return c == 0 && e.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN ? e.getScanCode() : c;
     }
     /** The Game Boy button for an action, or 0 for fast forward and menu. */
     static int button(int action) { return action < BITS.length ? BITS[action] : 0; }
@@ -75,17 +79,12 @@ final class Keys {
     int get(int slot, int action) { return codes[slot][action]; }
     String name(int action) { return label(codes[MAIN][action]) + (codes[BACKUP][action] == NONE ? "" : " or " + label(codes[BACKUP][action])); }
     static String label(int code) {
-        if (code == NONE) return "none";
+        if (code == NONE) return "-";
         if (code >= RAW) {
             int c = code - RAW;
             return c < 128 ? String.valueOf((char) c) : c == 0xF0E9 || c == 0xF0EA ? "Alt" : "Key " + c;
         }
         String s = KeyEvent.keyCodeToString(code).replace("KEYCODE_", "").replace('_', ' ').toLowerCase(Locale.US);
         return s.substring(0, 1).toUpperCase(Locale.US) + s.substring(1);
-    }
-    String describe() {
-        StringBuilder s = new StringBuilder();
-        for (int i = 0; i < COUNT; i++) s.append(NAMES[i]).append(":  ").append(name(i)).append('\n');
-        return s.append("\nYou can change these, and add backup keys, in the menu.").toString();
     }
 }

@@ -21,7 +21,7 @@ import org.robolectric.shadows.*;
 
 /** Runs the real app code, with the real engine, on Android 4.3 classes. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 18, shadows = AppTest.Bitmap16.class)
+@Config(sdk = 18, qualifiers = "w800dp-h800dp-mdpi", shadows = AppTest.Bitmap16.class)
 public class AppTest {
     private static final byte[] UCITY = read("roms/ucity.gbc"), LIBBET = read("roms/libbet.gb");
     private final List<ActivityController<?>> open = new ArrayList<>();
@@ -52,8 +52,39 @@ public class AppTest {
     @SuppressWarnings("unchecked") private static <T> T field(Object o, String n) throws Exception { java.lang.reflect.Field f = o.getClass().getDeclaredField(n); f.setAccessible(true); return (T) f.get(o); }
     private static void ready(final GameActivity a) throws Exception { await("game ready", () -> emu(a) != null && emu(a).isReady()); }
     private static void key(Activity a, int action, int code) { a.dispatchKeyEvent(new KeyEvent(action, code)); }
-    private static AlertDialog dialog() { ShadowLooper.idleMainLooper(); return ShadowAlertDialog.getLatestAlertDialog(); }
-    private static void pick(int item) { AlertDialog d = dialog(); Shadow.<ShadowAlertDialog>extract(d).clickOnItem(item); ShadowLooper.idleMainLooper(); }
+    // ---- using the pages as a person would ----
+    private static ScreenView screen(Activity a) throws Exception { ShadowLooper.idleMainLooper(); return field(a, "screen"); }
+    private static Page page(Activity a) throws Exception { return field(screen(a), "page"); }
+    private static void touch(ScreenView s, int action, float gx, float gy) {
+        float k = s.getWidth() / 240f; long t = SystemClock.uptimeMillis();
+        MotionEvent e = MotionEvent.obtain(t, t, action, gx * k, gy * k, 0); s.onTouchEvent(e); e.recycle();
+    }
+    private static void tapAt(Activity a, float gx, float gy) throws Exception { ScreenView s = screen(a); assertTrue("has a size", s.getWidth() > 0); touch(s, MotionEvent.ACTION_DOWN, gx, gy); touch(s, MotionEvent.ACTION_UP, gx, gy); ShadowLooper.runUiThreadTasks(); }
+    /** Taps a button, row or drop-down option by its text. */
+    private static void tap(Activity a, String text) throws Exception {
+        Page p = page(a); assertNotNull("a page is open for " + text, p); Object open = field(p, "open");
+        if (open != null) {
+            String[] o = field(open, "options"); int x = field(p, "listX"), y = field(p, "listY");
+            for (int i = 0; i < o.length; i++) if (o[i].contains(text)) { tapAt(a, x + 9, y + 1 + 25 * i + 12); return; }
+            fail("no option " + text + " in " + Arrays.toString(o));
+        }
+        int head = ((String) field(p, "query")) == null ? 31 : 61, height = field(p, "height");
+        for (Object i : (List<?>) field(p, "items")) if ((Integer) field(i, "kind") != 0 && text.equals(field(i, "text"))) {
+            int x = field(i, "x"), y = field(i, "y"), w = field(i, "w"), h = field(i, "h"), at = head + y - p.scroll() + h / 2;
+            if (at > height - 4) { p.scrollTo(y - 40); p.setHeight(height); at = head + y - p.scroll() + h / 2; }
+            tapAt(a, x + w - 20, at); return;
+        }
+        fail("nothing called " + text);
+    }
+    private static boolean shows(Activity a, String text) throws Exception { for (Object i : (List<?>) field(page(a), "items")) if (((String) field(i, "text")).contains(text)) return true; return false; }
+    private static void said(final Activity a, final String text) throws Exception { await("message " + text, () -> text.equals(screen(a).message())); }
+    /** Keeps a picture of the screen, for looking at. */
+    private static void shot(Activity a, String name) throws Exception {
+        ScreenView s = screen(a); s.refresh(); Pixels g = field(s, "drawn"); int n = 3, top = field(s, "uiTop");
+        java.awt.image.BufferedImage b = new java.awt.image.BufferedImage(g.width * n, g.height * n, 1);
+        for (int y = top * n; y < g.height * n; y++) for (int x = 0; x < g.width * n; x++) b.setRGB(x, y, g.data[y / n * g.width + x / n]);
+        File f = new File("build/test/pages/" + name + ".png"); f.getParentFile().mkdirs(); javax.imageio.ImageIO.write(b, "png", f);
+    }
 
     @Test public void findsGamesIncludingZips() throws Exception {
         write(new File(home, "roms/One.gb"), LIBBET);
@@ -79,17 +110,35 @@ public class AppTest {
         final List<String> shown = field(a, "shown");
         await("scan", () -> shown.size() == 2);
         assertTrue(new File(home, "saves").isDirectory());
-        EditText search = field(a, "search");
-        search.setText("TETRIS");
-        assertEquals(1, shown.size());
-        search.onEditorAction(0);
+        shot(a, "library");
+        for (char ch : "TETRIS".toCharArray()) a.dispatchKeyEvent(new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_UNKNOWN, 0, 0, 1, ch));
+        assertEquals(1, shown.size()); shot(a, "library-search");
+        key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER);
         Intent i = Shadow.<ShadowActivity>extract(a).getNextStartedActivity();
         assertEquals(GameActivity.class.getName(), i.getComponent().getClassName());
         assertTrue(i.getStringExtra("rom").endsWith("Tetris-like.gb"));
-        search.setText("nothing like this"); search.onEditorAction(0);
+        for (int n = 0; n < 9; n++) a.dispatchKeyEvent(new KeyEvent(0, "q", 0, 0));
+        assertEquals(0, shown.size()); shot(a, "library-none"); key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER);
         assertNull(Shadow.<ShadowActivity>extract(a).getNextStartedActivity());
+        key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL); assertEquals("TETRISqqqqqqqq", field(a, "query"));
+        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); assertEquals(2, shown.size()); assertFalse(a.isFinishing());
+        tap(a, "\u00b5City"); assertEquals(Roms.BUILTIN, Shadow.<ShadowActivity>extract(a).getNextStartedActivity().getStringExtra("rom"));
     }
-private static int held(GameActivity a) throws Exception { Pad p = field(emu(a), "pad"); return (Integer) field(p, "held"); }
+    @Test public void longListScrollsAndGlides() throws Exception {
+        String[] names = { "Pok\u00e9mon-like Adventure", "A Very Long Game Name That Cannot Possibly Fit On One Line", "\u00c4ventyr", "Zelda-like", "Kirby-like", "Wario-like", "Mole-like", "Golf-like", "Dr. Like", "\u30b2\u30fc\u30e0" };
+        for (String n : names) write(new File(home, "roms/" + n + ".gbc"), UCITY);
+        ActivityController<LibraryActivity> c = Robolectric.buildActivity(LibraryActivity.class); open.add(c);
+        LibraryActivity a = c.setup().get(); final List<String> shown = field(a, "shown"); await("scan", () -> shown.size() == 11);
+        shot(a, "library-many");
+        Page p = page(a); Intent before = Shadow.<ShadowActivity>extract(a).getNextStartedActivity(); assertNull(before);
+        p.down(100, 200, 0); for (int t = 1; t <= 5; t++) p.move(100, 200 - 12 * t, 10 * t); p.up(100, 140, 52);
+        int s = p.scroll(); assertEquals(60, s); assertNull("a drag opens nothing", Shadow.<ShadowActivity>extract(a).getNextStartedActivity());
+        int n = 0; while (p.glide(16)) assertTrue(++n < 500); assertTrue(p.scroll() > s);
+        shot(a, "library-scrolled");
+        for (int k = 0; k < 20; k++) p.key(Page.DOWN); p.key(Page.OK);
+        assertEquals(shown.get(10), Shadow.<ShadowActivity>extract(a).getNextStartedActivity().getStringExtra("rom"));
+    }
+    private static int held(GameActivity a) throws Exception { Pad p = field(emu(a), "pad"); return (Integer) field(p, "held"); }
     @Test public void keysReachTheGameAndAreReleased() throws Exception {
         GameActivity a = play(Roms.BUILTIN).get();
         ready(a);
@@ -120,61 +169,102 @@ private static int held(GameActivity a) throws Exception { Pad p = field(emu(a),
         GameActivity a = play(Roms.BUILTIN).get();
         ready(a);
         key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_M);
-        assertTrue(dialog().isShowing()); assertTrue((Boolean) field(emu(a), "paused"));
-        pick(1); pick(2);                       // Save state, slot 3
+        assertNotNull(page(a)); assertTrue((Boolean) field(emu(a), "paused")); shot(a, "menu");
+        tap(a, "Save"); assertTrue(page(a).listOpen()); shot(a, "menu-save"); tap(a, "3   Empty");
         final File slot = emu(a).slot(3);
         await("slot file", slot::exists);
-        await("saved message", () -> "Saved to slot 3".equals(ShadowToast.getTextOfLatestToast()));
-        assertFalse((Boolean) field(emu(a), "paused"));
-        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); pick(2); pick(2);
-        await("loaded message", () -> "Loaded slot 3".equals(ShadowToast.getTextOfLatestToast()));
-        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); pick(2); pick(0);
-        await("empty message", () -> "That slot is empty".equals(ShadowToast.getTextOfLatestToast()));
+        said(a, "Saved to slot 3");
+        assertNull(page(a)); assertFalse((Boolean) field(emu(a), "paused"));
+        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); tap(a, "Load"); shot(a, "menu-load"); tap(a, "3   "); said(a, "Loaded slot 3");
+        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); tap(a, "Load"); tap(a, "1   Empty"); said(a, "That slot is empty"); shot(a, "menu-message");
+        assertNotNull("still open, to pick another", page(a));
         write(slot, new byte[(int) slot.length()]);
-        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); pick(2); pick(2);
-        await("damaged message", () -> "Slot 3 could not be loaded".equals(ShadowToast.getTextOfLatestToast()));
+        tap(a, "Load"); tap(a, "3   "); said(a, "Slot 3 could not be loaded");
         assertTrue(emu(a).isReady());
     }
-    @Test public void menuSettingsAreKept() throws Exception {
+    @Test public void dropDownsSetAndKeepSettings() throws Exception {
         GameActivity a = play(Roms.BUILTIN).get();
         ready(a);
-        for (int i = 3; i <= 5; i++) { key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); pick(i); }
-        assertEquals(1, prefs().getInt("picture", 0)); assertTrue(prefs().getBoolean("muted", false)); assertEquals(1, prefs().getInt("colours", 0));
-        assertTrue((Boolean) field(emu(a), "muted"));
-        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); pick(7);
-        dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick();
-        await("runs on", () -> !(Boolean) field(emu(a), "paused"));
-        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); pick(8);
+        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK);
+        tap(a, "Picture"); assertEquals("only opens the list", 0, prefs().getInt("picture", 0)); shot(a, "menu-picture");
+        tapAt(a, 5, 235); assertFalse("a tap outside closes it", page(a).listOpen()); assertEquals(0, prefs().getInt("picture", 0)); assertNotNull(page(a));
+        tap(a, "Picture"); tap(a, "Original shape"); assertEquals(1, prefs().getInt("picture", 0));
+        tap(a, "Sound"); tap(a, "Off"); assertTrue(prefs().getBoolean("muted", false)); assertTrue((Boolean) field(emu(a), "muted"));
+        tap(a, "Old game colours"); shot(a, "menu-colours"); tap(a, "Game Boy green"); assertEquals(1, prefs().getInt("colours", 0));
+        shot(a, "menu-changed");
+        tap(a, "Restart"); shot(a, "restart"); tap(a, "Cancel"); assertTrue(shows(a, "Picture"));
+        tap(a, "Restart"); tap(a, "Restart");
+        assertNull(page(a)); assertFalse((Boolean) field(emu(a), "paused"));
+        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); tapAt(a, 225, 14); assertNull("the cross closes it", page(a));
+        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); tap(a, "Quit game");
         assertTrue(a.isFinishing());
+    }
+    @Test public void menuWorksWithTheGameKeys() throws Exception {
+        GameActivity a = play(Roms.BUILTIN).get(); ready(a);
+        int[] go = { KeyEvent.KEYCODE_M, KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_L, KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_L }; // open, first item, Picture, its list, third
+        for (int k : go) { key(a, KeyEvent.ACTION_DOWN, k); key(a, KeyEvent.ACTION_UP, k); }
+        assertEquals(2, prefs().getInt("picture", 0)); shot(a, "menu-keys"); assertEquals("nothing reaches the game", 0, held(a));
+        key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER); assertTrue(page(a).listOpen());
+        key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_K); assertFalse(page(a).listOpen()); assertEquals(2, prefs().getInt("picture", 0));
+        key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_K); assertNull(page(a));
+    }
+    @Test public void buttonsUnderTheGame() throws Exception {
+        prefs().edit().putInt("picture", 1).commit();
+        GameActivity a = play(Roms.BUILTIN).get(); ready(a); ScreenView s = screen(a);
+        shot(a, "strip"); assertEquals(216, (int) field(s, "uiTop"));
+        tapAt(a, 120, 100); assertNull("a tap on the game does nothing", page(a));
+        touch(s, MotionEvent.ACTION_DOWN, 180, 230); assertEquals(Core.START, held(a)); shot(a, "strip-held");
+        key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_L); assertEquals(Core.START | Core.A, held(a)); key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_L);
+        touch(s, MotionEvent.ACTION_MOVE, 140, 230); assertEquals("sliding off lets go", 0, held(a)); touch(s, MotionEvent.ACTION_UP, 140, 230);
+        touch(s, MotionEvent.ACTION_DOWN, 135, 238); assertEquals(Core.SELECT, held(a)); touch(s, MotionEvent.ACTION_CANCEL, 135, 238); assertEquals(0, held(a));
+        tapAt(a, 220, 230); assertTrue((Boolean) field(emu(a), "fast")); shot(a, "strip-fast"); tapAt(a, 220, 230); assertFalse((Boolean) field(emu(a), "fast"));
+        tapAt(a, 90, 230); assertTrue(page(a).listOpen()); assertEquals("Load", field(field(page(a), "open"), "text")); page(a).back(); tapAt(a, 225, 14); assertNull(page(a));
+        tapAt(a, 10, 230); assertNotNull(page(a)); assertFalse(page(a).listOpen());
+        tap(a, "Picture"); tap(a, "Even pixels"); tapAt(a, 225, 14); shot(a, "strip-even"); assertEquals(192, (int) field(s, "uiTop"));
+        tapAt(a, 10, 215); assertNotNull(page(a)); tap(a, "Picture"); tap(a, "Fill screen"); tapAt(a, 225, 14);
+        tapAt(a, 120, 100); assertNotNull("full screen: a tap opens the menu", page(a));
     }
     @Test public void menuTapWhileLeavingIsHarmless() throws Exception {
         ActivityController<GameActivity> c = play(Roms.BUILTIN);
         ready(c.get());
         key(c.get(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK);
-        AlertDialog d = dialog();
         c.pause();
-        for (int i = 1; i < 6; i++) Shadow.<ShadowAlertDialog>extract(d).clickOnItem(i);
-        c.resume(); ready(c.get());
+        for (String t : new String[] { "Save", "Sound", "Keys", "Restart" }) { tap(c.get(), t); if (page(c.get()).listOpen()) page(c.get()).key(Page.OK); }
+        c.resume(); ready(c.get()); assertTrue((Boolean) field(emu(c.get()), "paused"));
     }
     @Test public void changingKeys() throws Exception {
         GameActivity a = play(Roms.BUILTIN).get();
         ready(a);
-        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); pick(6);
-        pick(0); pick(0); press(KeyEvent.KEYCODE_E);          // Up, main key
-        pick(4); pick(1); press(KeyEvent.KEYCODE_P);          // A, backup key
-        assertEquals("A is now L or P", ShadowToast.getTextOfLatestToast());
-        dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick();
-        await("unpaused", () -> !(Boolean) field(emu(a), "paused"));
+        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); tap(a, "Keys"); shot(a, "keys");
+        tap(a, "W"); shot(a, "press-key"); key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_L); press(a, KeyEvent.KEYCODE_E);  // Up, main key
+        assertTrue(shows(a, "Fast forward"));
+        cell(a, 4, 1); press(a, KeyEvent.KEYCODE_P);          // A, backup key
+        said(a, "A is now L or P"); shot(a, "keys-changed");
+        page(a).back(); page(a).back(); assertNull(page(a)); assertFalse((Boolean) field(emu(a), "paused"));
         Keys k = new Keys(prefs());                           // as after a restart
         assertEquals(0, k.action(KeyEvent.KEYCODE_E)); assertEquals(-1, k.action(KeyEvent.KEYCODE_W));
         assertEquals(4, k.action(KeyEvent.KEYCODE_L)); assertEquals(4, k.action(KeyEvent.KEYCODE_P));
         key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_L); key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_P); key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_L);
         assertEquals("still held with the backup key", Core.A, held(a));
         key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_P); assertEquals(0, held(a));
-        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); pick(6); pick(4); pick(2);   // remove the backup
+        key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); tap(a, "Keys"); cell(a, 4, 1); shot(a, "press-key-backup"); tap(a, "Remove");
         assertEquals(-1, new Keys(prefs()).action(KeyEvent.KEYCODE_P));
-        dialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick(); dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick(); ShadowLooper.idleMainLooper();
+        tap(a, "Use default keys"); shot(a, "defaults"); tap(a, "Use defaults");
         assertEquals(0, new Keys(prefs()).action(KeyEvent.KEYCODE_W));
+        tap(a, "W"); key(a, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK); assertTrue("back leaves without a change", shows(a, "Fast forward")); assertEquals(0, new Keys(prefs()).action(KeyEvent.KEYCODE_W));
+    }
+    private static void cell(GameActivity a, int action, int slot) throws Exception { ((Page.Listener) field(a, "picks")).onPick(100 + 2 * action + slot, -1); }
+    /** Every place that takes text must be able to draw it, inside the page. */
+    @Test public void fontAndFit() {
+        for (char c = ' '; c < 0x180; c++) if (c < 127 || c > 160) assertTrue(Pixels.measure("" + c, false) > 0);
+        assertTrue(Pixels.measure(Pixels.fit("A very long name that goes on and on and on for ever", 100, true), true) <= 100);
+        Pixels g = new Pixels(40); g.text("\u00c5\u00e9\u00fc clipped at the edges of the picture without any trouble at all", -5, -3, Pixels.LIGHT); g.fill(-5, 30, 500, 50, Pixels.MID); g.frame(230, 35, 20, 20, Pixels.DIM);
+    }
+    /** Stands in for the phone: remembers whether its bar shows. */
+    @Test public void phoneBarIsAlwaysPutBack() throws Exception {
+        prefs().edit().putBoolean("barHidden", true).commit();   // the app was stopped during a game
+        PhoneBar.show(RuntimeEnvironment.getApplication());      // no BlackBerry here: must not crash, and tries again next time
+        assertTrue(prefs().getBoolean("barHidden", false));
     }
     @Test public void noActionEverLosesItsOnlyKey() {
         Keys k = new Keys(prefs()); k.reset();
@@ -196,11 +286,7 @@ private static int held(GameActivity a) throws Exception { Pad p = field(emu(a),
         for (int[] w : want) assertEquals(w[1], Keys.code(new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_UNKNOWN, 0, 0, 1, w[0])));
         assertEquals("Alt", Keys.label(0x100000 + 61673)); assertEquals("'", Keys.label(0x100000 + 39));
     }
-    private static void press(int code) {
-        AlertDialog d = dialog();
-        d.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code)); d.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
-        ShadowLooper.idleMainLooper();
-    }
+    private static void press(Activity a, int code) { key(a, KeyEvent.ACTION_DOWN, code); key(a, KeyEvent.ACTION_UP, code); ShadowLooper.runUiThreadTasks(); }
     /** A cartridge with a battery and clock that writes 0x5A to its save memory, then loops. */
     private static byte[] batteryGame() {
         byte[] r = new byte[0x8000];
@@ -243,17 +329,18 @@ private static int held(GameActivity a) throws Exception { Pad p = field(emu(a),
         ready(play(Roms.BUILTIN).get());
     }
     @Test public void pictureFitsTheScreen() {
-        assertEquals(new Rect(40, 36, 680, 612), ScreenView.place(720, 648, ScreenView.EVEN)); // 4x on the Q10
-        assertEquals(new Rect(0, 36, 720, 684), ScreenView.place(720, 720, ScreenView.SHAPE));
+        assertEquals(new Rect(40, 0, 680, 576), ScreenView.place(720, 720, ScreenView.EVEN)); // 4x on the Q10
+        assertEquals(new Rect(0, 0, 720, 648), ScreenView.place(720, 720, ScreenView.SHAPE)); // full width, at the top
+        assertEquals(new Rect(0, 0, 720, 648), ScreenView.place(720, 719, ScreenView.SHAPE)); // the hidden bar keeps one row
         assertEquals(new Rect(0, 0, 720, 720), ScreenView.place(720, 720, ScreenView.FILL));
-        Rect small = ScreenView.place(100, 100, ScreenView.EVEN); assertTrue(small.left >= 0 && small.top >= 0 && small.width() == 100);
+        Rect small = ScreenView.place(100, 100, ScreenView.EVEN); assertTrue(small.left >= 0 && small.top >= 0 && small.width() <= 100 && small.bottom <= 90);
     }
     @Test public void firstRunShowsControlsOnce() throws Exception {
         prefs().edit().clear().commit();
         GameActivity a = play(Roms.BUILTIN).get();
-        assertTrue(Shadow.<ShadowAlertDialog>extract(dialog()).getMessage().toString().contains("Up:  W"));
+        assertTrue(shows(a, "Fast forward")); shot(a, "controls");
         ready(a); assertTrue((Boolean) field(emu(a), "paused"));
-        dialog().dismiss(); ShadowLooper.idleMainLooper();
+        key(a, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER); assertNull(page(a));
         assertFalse((Boolean) field(emu(a), "paused")); assertTrue(prefs().getBoolean("helped", false));
     }
     @Test public void thisIsAndroid43() { assertEquals(18, Build.VERSION.SDK_INT); }

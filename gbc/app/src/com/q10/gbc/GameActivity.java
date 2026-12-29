@@ -2,20 +2,19 @@ package com.q10.gbc;
 
 import android.app.*;
 import android.content.*;
-import android.graphics.*;
 import android.media.AudioManager;
 import android.os.*;
 import android.text.format.DateUtils;
 import android.util.Log;
 import android.view.*;
-import android.widget.*;
+import android.widget.Toast;
 import java.io.File;
 
 /** Plays one game: screen, buttons and menu. */
-public class GameActivity extends Activity implements Emulator.Listener {
-    private static final String[] PALETTES = { "black and white", "Game Boy green", "Game Boy Color" };
+public class GameActivity extends Activity implements Emulator.Listener, ScreenView.Listener {
+    private static final String[] PALETTES = { "Black and white", "Game Boy green", "Game Boy Color" };
     private static final int[] PALETTE_IDS = { 33, 32, 35 }; // engine's numbers
-    private static final String[] PICTURES = { "fill screen", "original shape", "even pixels, smaller" }; // ScreenView's modes
+    private static final String[] PICTURES = { "Fill screen", "Original shape", "Even pixels, smaller" }; // ScreenView's modes
 
     private SharedPreferences prefs;
     private Keys keys;
@@ -23,7 +22,11 @@ public class GameActivity extends Activity implements Emulator.Listener {
     private ScreenView screen;
     private Emulator emu;          // null unless in front
     private final java.util.Set<Integer> held = new java.util.HashSet<Integer>(); // key codes
-    private int dialogs;
+    private Page page;            // null while playing
+    private Runnable back;        // what leaving the page does
+    private int touched;          // Game Boy buttons held on the screen
+    private boolean fast;         // switched on with the button on the screen
+    private int pressed, waitSlot, waitAction = -1; // while waiting for a new key
     private boolean logKeys;      // for finding keyboard problems: on if there is a file GBC/keylog
 
     @Override protected void onCreate(Bundle b) {
@@ -36,50 +39,50 @@ public class GameActivity extends Activity implements Emulator.Listener {
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
             | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM); // keys are buttons here, not text for the phone's typing help
-        setContentView(layout());
-        hideBars();
-        // Android uses up the first tap to bring its bar back, so take that as the tap that opens the menu.
-        getWindow().getDecorView().setOnSystemUiVisibilityChangeListener(new View.OnSystemUiVisibilityChangeListener() { public void onSystemUiVisibilityChange(int v) {
-            if ((v & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) == 0 && hasWindowFocus()) { hideBars(); menu(); }
-        } });
-        if (!prefs.getBoolean("helped", false)) {
-            prefs.edit().putBoolean("helped", true).apply();
-            show(new AlertDialog.Builder(this).setTitle("Controls").setMessage(keys.describe()).setPositiveButton("Play", null));
-        }
-    }
-    /** Only the game, edge to edge. A tap opens the menu. */
-    private View layout() {
-        FrameLayout v = new FrameLayout(this);
-        v.setBackgroundColor(Color.BLACK);
         screen = new ScreenView(this);
         screen.setMode(picture());
-        screen.setOnClickListener(new View.OnClickListener() { public void onClick(View w) { menu(); } });
-        v.addView(screen, new FrameLayout.LayoutParams(-1, -1));
-        return v;
-    }
-    private void hideBars() {
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_LOW_PROFILE
-            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        screen.setListener(this);
+        setContentView(screen);
+        PhoneBar.showIfThisCrashes(getApplicationContext());
+        if (!prefs.getBoolean("helped", false)) {
+            prefs.edit().putBoolean("helped", true).apply();
+            controls();
+        }
     }
 
     // ---- buttons ----
     private void pushPad() {
-        int pad = 0;
+        int pad = touched;
         for (int code : held) { int a = keys.action(code); if (a >= 0) pad |= Keys.button(a); }
         if (emu != null) emu.setPad(pad);
     }
-    private void releaseAll() { held.clear(); pushPad(); if (emu != null) emu.setFast(false); }
+    private void releaseAll() { held.clear(); touched = 0; pushPad(); setFast(false); }
+    private void setFast(boolean f) { fast = f; if (emu != null) emu.setFast(f); screen.setOn(f ? 1 << Strip.FAST : 0); }
+
+    public void onTap() { menu(); }
+    public void onStrip(int bits, int fresh) {
+        touched = ((bits >> Strip.SELECT & 1) != 0 ? Core.SELECT : 0) | ((bits >> Strip.START & 1) != 0 ? Core.START : 0);
+        pushPad();
+        if ((fresh >> Strip.FAST & 1) != 0) setFast(!fast);
+        if ((fresh >> Strip.MENU & 1) != 0) menu();
+        else if ((fresh >> Strip.SAVE & 1) != 0) { menu(); if (page != null) { page.openList(SAVE); screen.refresh(); } }
+        else if ((fresh >> Strip.LOAD & 1) != 0) { menu(); if (page != null) { page.openList(LOAD); screen.refresh(); } }
+    }
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         int code = Keys.code(e);
         if (logKeys) Log.d("GBCKeys", e + " chars=" + e.getCharacters() + " -> " + code);
         boolean typed = e.getAction() == KeyEvent.ACTION_MULTIPLE; // a whole press in one event
         boolean down = typed || e.getAction() == KeyEvent.ACTION_DOWN;
-        if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU) { if (!down) menu(); return true; }
-        int action = keys == null ? -1 : keys.action(code);
+        boolean isBack = code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU;
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN || keys == null) return super.dispatchKeyEvent(e);
+        if (isBack) { if (!down) { if (page == null) menu(); else { page.back(); screen.refresh(); } } return true; }
+        if (waitAction >= 0) { newKey(code, down, typed, e.getRepeatCount()); return true; }
+        int action = keys.action(code);
+        if (page != null) { if (down) pageKey(code, action, e.getRepeatCount() > 0); return true; }
         if (action < 0) return super.dispatchKeyEvent(e);
         if (action == Keys.MENU) { if (down && e.getRepeatCount() == 0) menu(); }
-        else if (action == Keys.FAST) { if (emu != null) emu.setFast(down && !typed); }
+        else if (action == Keys.FAST) { if (e.getRepeatCount() == 0) setFast(down && !typed); }
         else {
             if (down) held.add(code); else held.remove(code);
             pushPad();
@@ -87,18 +90,30 @@ public class GameActivity extends Activity implements Emulator.Listener {
         }
         return true;
     }
-    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); if (f) hideBars(); else releaseAll(); }
+    /** The game's own buttons also work the menus. */
+    private void pageKey(int code, int action, boolean repeat) {
+        Page p = page;
+        if (action >= Page.UP && action <= Page.RIGHT) p.key(action);
+        else if (repeat) return;
+        else if (code == KeyEvent.KEYCODE_ENTER || action == 4) p.key(Page.OK);
+        else if (action == 5) p.back();
+        else if (action == Keys.MENU) close();
+        screen.refresh();
+    }
+    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); if (keys == null) return; if (f) PhoneBar.hide(this); else releaseAll(); }
 
     // ---- life of the game: runs only while this screen is in front, and picks up where it was ----
     @Override protected void onResume() {
         super.onResume();
         if (rom == null) return;
         emu = new Emulator(this, rom, PALETTE_IDS[palette()], prefs.getBoolean("muted", false), this);
-        emu.setPaused(dialogs > 0);
+        emu.setPaused(page != null);
         emu.start();
+        PhoneBar.hide(this);
     }
     @Override protected void onPause() {
-        releaseAll();
+        if (keys != null) releaseAll();
+        PhoneBar.show(this);
         if (emu != null) { emu.finish(); emu = null; }
         super.onPause();
     }
@@ -109,102 +124,101 @@ public class GameActivity extends Activity implements Emulator.Listener {
     public void onMessage(String s) { toast(s, false); }
     public void onFailed(String s) { toast(s, true); }
     private void toast(final String s, final boolean close) { runOnUiThread(new Runnable() { public void run() {
-        Toast.makeText(GameActivity.this, s, close ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
-        if (close) finish();
+        if (!close) { screen.message(s); return; }
+        Toast.makeText(GameActivity.this, s, Toast.LENGTH_LONG).show(); // this screen goes away
+        finish();
     } }); }
 
-    // ---- menu ----
-    /** Shows a dialog with the game paused behind it. */
-    private void show(AlertDialog.Builder b) {
-        dialogs++;
-        releaseAll();
+    // ---- pages ----
+    private static final int SAVE = 1, LOAD = 2, PICTURE = 3, SOUND = 4, COLOURS = 5, KEYS = 6, RESTART = 7, QUIT = 8, YES = 9, NO = 10, CLEAR = 11, DEFAULTS = 12, KEY = 100;
+    private final Runnable toGame = new Runnable() { public void run() { close(); } };
+    private final Runnable toMenu = new Runnable() { public void run() { show(menuPage(), toGame); } };
+
+    /** Shows a page with the game paused behind it. */
+    private void show(Page p, Runnable whenBack) {
+        waitAction = -1;
+        if (page == null) releaseAll();
+        page = p; back = whenBack;
         if (emu != null) emu.setPaused(true);
-        AlertDialog d = b.create();
-        d.setOnDismissListener(new DialogInterface.OnDismissListener() { public void onDismiss(DialogInterface x) {
-            if (--dialogs == 0 && emu != null) emu.setPaused(false);
-        } });
-        d.show();
+        screen.setPage(p);
     }
-    private void menu() {
-        if (emu == null || !emu.isReady() || dialogs > 0) return;
-        final boolean muted = prefs.getBoolean("muted", false);
-        final int next = (palette() + 1) % PALETTES.length, nextPicture = (picture() + 1) % PICTURES.length;
-        String[] items = { "Resume", "Save state", "Load state", "Picture: " + PICTURES[picture()], "Sound: " + (muted ? "off" : "on"),
-            "Colours of old games: " + PALETTES[palette()], "Keys", "Restart game", "Quit to game list" };
-        show(new AlertDialog.Builder(this).setTitle(Roms.title(rom)).setItems(items, new DialogInterface.OnClickListener() {
-            public void onClick(DialogInterface d, int i) {
-                if (emu == null) return; // the app went to the background meanwhile
-                switch (i) {
-                    case 1: slots(true); break;
-                    case 2: slots(false); break;
-                    case 3: prefs.edit().putInt("picture", nextPicture).apply(); screen.setMode(nextPicture); break;
-                    case 4: prefs.edit().putBoolean("muted", !muted).apply(); emu.setMuted(!muted); break;
-                    case 5: prefs.edit().putInt("colours", next).apply(); emu.setPalette(PALETTE_IDS[next]); break;
-                    case 6: keyList(); break;
-                    case 7: confirmRestart(); break;
-                    case 8: finish(); break;
-                }
-            } }));
+    private void close() {
+        waitAction = -1; page = null;
+        screen.setPage(null);
+        if (emu != null) emu.setPaused(false);
     }
-    private void confirmRestart() {
-        show(new AlertDialog.Builder(this).setTitle("Restart this game?").setMessage("Progress since your last in-game save will be lost.")
-            .setPositiveButton("Restart", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int i) { if (emu != null) emu.restart(); } })
-            .setNegativeButton("Cancel", null));
-    }
-    private void slots(final boolean save) {
-        if (!emu.isReady()) return;
-        String[] s = new String[Emulator.SLOTS];
-        for (int i = 0; i < s.length; i++) {
-            File f = emu.slot(i + 1);
-            s[i] = "Slot " + (i + 1) + ":  " + (f.exists() ? DateUtils.formatDateTime(this, f.lastModified(),
-                DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME | DateUtils.FORMAT_ABBREV_ALL) : "empty");
+    private final Page.Listener picks = new Page.Listener() { public void onPick(int id, int option) {
+        if (id == Page.BACK) { back.run(); return; }
+        if (emu == null) return; // the app went to the background meanwhile
+        if (id >= KEY) { pressKey((id - KEY) % 2, (id - KEY) / 2); return; }
+        switch (id) {
+            case SAVE: if (emu.isReady()) { emu.saveSlot(option + 1); close(); } break;
+            case LOAD:
+                if (!emu.isReady()) break;
+                if (emu.slot(option + 1).exists()) { emu.loadSlot(option + 1); close(); } else onMessage("That slot is empty");
+                break;
+            case PICTURE: prefs.edit().putInt("picture", option).apply(); screen.setMode(option); break;
+            case SOUND: prefs.edit().putBoolean("muted", option == 1).apply(); emu.setMuted(option == 1); break;
+            case COLOURS: prefs.edit().putInt("colours", option).apply(); emu.setPalette(PALETTE_IDS[option]); break;
+            case KEYS: keyList(0); break;
+            case RESTART: ask("Restart game?", "Progress since your last in-game save will be lost.", "Restart", new Runnable() { public void run() { emu.restart(); close(); } }, toMenu); break;
+            case QUIT: finish(); break;
+            case DEFAULTS: keyScroll = 0; ask("Use default keys?", "Your own keys and backup keys will be removed.", "Use defaults", new Runnable() { public void run() { keys.reset(); keyList(0); } }, toKeys); break;
+            case CLEAR: keys.clearBackup(waitAction); toKeys.run(); break;
+            case YES: yes.run(); break;
+            case NO: back.run(); break;
         }
-        show(new AlertDialog.Builder(this).setTitle(save ? "Save to" : "Load from").setItems(s, new DialogInterface.OnClickListener() {
-            public void onClick(DialogInterface d, int i) {
-                if (emu == null || !emu.isReady()) return;
-                if (save) emu.saveSlot(i + 1);
-                else if (emu.slot(i + 1).exists()) emu.loadSlot(i + 1);
-                else onMessage("That slot is empty");
-            } }));
+    } };
+    private Runnable yes;
+    private int keyScroll;
+    private final Runnable toKeys = new Runnable() { public void run() { keyList(keyScroll); } };
+
+    private void menu() { if (emu != null && emu.isReady() && page == null) toMenu.run(); }
+    private Page menuPage() {
+        String[] slots = new String[Emulator.SLOTS];
+        for (int i = 0; i < slots.length; i++) {
+            File f = emu.slot(i + 1);
+            slots[i] = (i + 1) + "   " + (f.exists() ? DateUtils.formatDateTime(this, f.lastModified(),
+                DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME | DateUtils.FORMAT_ABBREV_ALL) : "Empty");
+        }
+        return new Page(Roms.title(rom), true, picks).gap(10)
+            .buttons(SAVE, "Save", slots, LOAD, "Load", slots).gap(8)
+            .choice(PICTURE, "Picture", PICTURES, picture())
+            .choice(SOUND, "Sound", new String[] { "On", "Off" }, prefs.getBoolean("muted", false) ? 1 : 0)
+            .choice(COLOURS, "Old game colours", PALETTES, palette())
+            .row(KEYS, "Keys", "" + Pixels.NEXT).gap(8)
+            .buttons(RESTART, "Restart", null, QUIT, "Quit game", null);
     }
-    /** All actions and their keys. */
-    private void keyList() {
-        String[] s = new String[Keys.COUNT];
-        for (int i = 0; i < s.length; i++) s[i] = Keys.NAMES[i] + ":  " + keys.name(i);
-        show(new AlertDialog.Builder(this).setTitle("Keys").setItems(s, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int i) { keyMenu(i); } })
-            .setPositiveButton("Done", null)
-            .setNeutralButton("Use defaults", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int i) { confirmDefaults(); } }));
+    private void ask(String title, String text, String yesText, Runnable doIt, Runnable whenBack) {
+        yes = doIt;
+        show(new Page(title, true, picks).gap(14).text(text, false).gap(16).buttons(NO, "Cancel", null, YES, yesText, null), whenBack);
     }
-    private void confirmDefaults() {
-        show(new AlertDialog.Builder(this).setTitle("Use the default keys?").setMessage("Your own keys and backup keys will be removed.")
-            .setPositiveButton("Use defaults", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int i) { keys.reset(); keyList(); } })
-            .setNegativeButton("Cancel", null));
+    /** Shown before the first game. */
+    private void controls() {
+        Page p = new Page("Controls", true, picks).gap(6);
+        for (int i = 0; i < Keys.COUNT; i++) p.pair(Keys.NAMES[i], keys.name(i));
+        show(p.gap(8).buttons(NO, "Play", null).focusFirst(), toGame);
     }
-    /** The main and backup key of one action. */
-    private void keyMenu(final int action) {
-        boolean has = keys.get(Keys.BACKUP, action) != Keys.NONE;
-        String main = "Main key:  " + Keys.label(keys.get(Keys.MAIN, action)), backup = "Backup key:  " + Keys.label(keys.get(Keys.BACKUP, action));
-        show(new AlertDialog.Builder(this).setTitle(Keys.NAMES[action]).setItems(has ? new String[] { main, backup, "Remove backup key" } : new String[] { main, backup },
-            new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int i) {
-                if (i == 2) { keys.clearBackup(action); keyList(); } else pressKey(i, action);
-            } }).setNegativeButton("Back", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int i) { keyList(); } }));
+    /** All actions with their main and backup keys. */
+    private void keyList(int scroll) {
+        Page p = new Page("Keys", true, picks).gap(4).columns("", "Main", "Backup");
+        for (int i = 0; i < Keys.COUNT; i++) p.keys(Keys.NAMES[i], KEY + 2 * i, Keys.label(keys.get(Keys.MAIN, i)), KEY + 2 * i + 1, Keys.label(keys.get(Keys.BACKUP, i)));
+        show(p.gap(10).buttons(DEFAULTS, "Use default keys", null).scrollTo(scroll), toMenu);
     }
-    private void pressKey(final int slot, final int action) {
-        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle((slot == Keys.MAIN ? "Main key for " : "Backup key for ") + Keys.NAMES[action])
-            .setMessage("Press the key you want.\n\nNow:  " + Keys.label(keys.get(slot, action))).setNegativeButton("Cancel", null);
-        b.setOnKeyListener(new DialogInterface.OnKeyListener() {
-            private int pressed = Keys.NONE; // so the release of the key that opened this doesn't count
-            public boolean onKey(DialogInterface d, int raw, KeyEvent e) {
-                int code = Keys.code(e);
-                if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) return false;
-                if (e.getAction() == KeyEvent.ACTION_DOWN) { if (e.getRepeatCount() == 0) pressed = code; return true; }
-                if (code != pressed || code == Keys.NONE) return true;
-                pressed = Keys.NONE;
-                onMessage(keys.set(slot, action, code));
-                keyList();
-                d.dismiss();
-                return true;
-            } });
-        show(b);
+    private void pressKey(int slot, int action) {
+        keyScroll = page.scroll();
+        Page p = new Page(slot == Keys.MAIN ? "Main key" : "Backup key", true, picks).gap(14).text("Press the key for " + Keys.NAMES[action], true)
+            .gap(6).text("Now: " + (keys.get(slot, action) == Keys.NONE ? "none" : Keys.label(keys.get(slot, action))), false).gap(16);
+        if (slot == Keys.BACKUP && keys.get(slot, action) != Keys.NONE) p.buttons(NO, "Cancel", null, CLEAR, "Remove", null); else p.buttons(NO, "Cancel", null);
+        show(p, toKeys);
+        waitSlot = slot; waitAction = action; pressed = Keys.NONE;
+    }
+    /** Takes the new key when it is let go, so the release of the key that opened this page does not count. */
+    private void newKey(int code, boolean down, boolean typed, int repeat) {
+        if (down && !typed) { if (repeat == 0) pressed = code; return; }
+        if (code == Keys.NONE || !typed && code != pressed) return;
+        String s = keys.set(waitSlot, waitAction, code);
+        toKeys.run();
+        onMessage(s);
     }
 }

@@ -2,7 +2,7 @@
 
 Game Boy and Game Boy Color emulator for the Q10's Android 4.3 runtime.
 
-![The game list on the phone](../docs/gbc-list.png)
+![The game list](../docs/gbc-list.png)
 
 - Build: run `../get-tools.sh` once, then `./build.sh` (needs a Mac with Homebrew `openjdk@17` and `zig`). Makes `GBC-Player.apk`.
 - Test: `test/all.sh`, about half a minute (also needs Docker, and the files under "Not included"). Runs the engine on the Mac and as ARM code, compares
@@ -11,12 +11,17 @@ Game Boy and Game Boy Color emulator for the Q10's Android 4.3 runtime.
 - Games: put `.gb`, `.gbc` or `.zip` files in `GBC/roms`. Saves go in `GBC/saves`, save states in `GBC/states`.
   Saves use the common `.sav` layout, clock included, so they can be swapped with other emulators.
 - Default keys: W A S D move, L = A, K = B, Enter = Start, Space = Select, hold T = fast forward, M = menu.
-  Tapping the screen also opens the menu.
+  These keys also work the menus.
 - Change keys under Menu, Keys. Every button has a main key and can have a backup key; both work at any time.
 
-  ![Main and backup key for the A button](../docs/gbc-key.png)
-- The picture fills the screen and is drawn pixel for pixel at the phone's real 720 x 720, without smoothing. The menu
-  also offers the original shape, and a smaller size where every game pixel is equally large.
+  ![Main and backup keys](../docs/gbc-keys.png)
+- Picture sizes: the whole screen, the original shape, or a little smaller with every game pixel equally large. The last
+  two sit at the top with small buttons underneath: Menu, Save, Load, Select, Start and Fast (tap for on and off). With
+  the picture on the whole screen, a tap opens the menu.
+- Everything is drawn at the phone's real 720 x 720 without smoothing. The menus use a grid of 240 pixels, each exactly
+  three by three on the screen, and a font made for this app.
+- During a game the phone's bar with the back arrow is hidden. If the phone stops the app in the middle of a game, the
+  bar can stay hidden in other Android apps. Opening GBC Player again brings it back.
 - Original Game Boy games are shown in black and white. The menu also offers the green of the first Game Boy, and the
   colours a Game Boy Color would add.
 - If keys don't respond, create an empty file `GBC/keylog`, open a game and press them: each key event is then written to
@@ -28,6 +33,7 @@ Game Boy and Game Boy Color emulator for the Q10's Android 4.3 runtime.
 | --- | --- |
 | `app/src` `LibraryActivity`, `Roms` | game list, finding and reading games |
 | `app/src` `GameActivity`, `Keys`, `Pad`, `ScreenView` | game screen and menu; key choices; held buttons; drawing |
+| `app/src` `Page`, `Pixels`, `Strip`, `PhoneBar` | menus and lists; pixel drawing and font; buttons under the game; the phone's bar |
 | `app/src` `Emulator` | the game's thread: speed, sound, saving |
 | `jni/core.c`, `jni/jni.c` | saves, states and clock around the engine; Java bindings |
 | `engine/` | gnuboy. `engine/q10.patch` holds every change made here (marked "Q10" in the code) |
